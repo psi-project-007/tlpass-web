@@ -19,7 +19,7 @@ All encryption happens in your browser through [`@psi-project-007/tlpass-crypto`
 
 The client demo (DEC-024) covers signup with the breach check, two-step login with an authenticator app, the recovery key, login, lock, unlock and auto-lock, and entries: add, list, search, view, copy, edit, Trash and the password generator. Email verification, recovery flows, sessions, import and sync come next.
 
-The dev portal is served by GitHub Pages at https://psi-project-007.github.io/tlpass-web/ until the domain exists (DEC-025). It is built on every merge to `main` with the `tlpass-dev` stack outputs, kept as repository variables `DEV_API_URL`, `DEV_USER_POOL_ID` and `DEV_USER_POOL_CLIENT_ID`.
+The dev portal is served from S3 through CloudFront in `tlpass-dev` (DEC-026). On every merge to `main`, the deploy workflow reads the `tlpass-dev` stack outputs for the build settings, uploads `dist` to the bucket and clears the CloudFront cache. The portal URL is the stack output `AppUrl`.
 
 ## Develop
 
