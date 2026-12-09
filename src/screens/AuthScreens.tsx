@@ -85,11 +85,12 @@ export function SignupForm(props: {
 export function LoginForm(props: {
   onSubmit: (email: string, password: string) => Promise<void>;
   onSignup: () => void;
+  initialError?: string;
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(props.initialError ?? '');
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();

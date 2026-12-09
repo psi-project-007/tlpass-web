@@ -13,7 +13,7 @@ import { Vault, type VaultActions } from './screens/Vault';
 type Screen =
   | { name: 'welcome' }
   | { name: 'signup' }
-  | { name: 'login' }
+  | { name: 'login'; error?: string }
   | { name: 'mfaSetup'; secret: string; submit: (code: string) => Promise<void> }
   | { name: 'mfa'; submit: (code: string) => Promise<void> }
   | { name: 'busy'; label: string }
@@ -105,7 +105,8 @@ export function App() {
         try {
           await afterSignIn();
         } catch {
-          setScreen({ name: 'login' });
+          await auth.signOut().catch(() => undefined);
+          setScreen({ name: 'login', error: 'Signed in, but the vault could not be opened. Check your connection and log in again.' });
         }
       };
       setScreen(step.kind === 'mfaSetup' ? { name: 'mfaSetup', secret: step.secret, submit } : { name: 'mfa', submit });
@@ -240,7 +241,7 @@ export function App() {
     case 'signup':
       return <SignupForm onSubmit={signup} onLogin={() => setScreen({ name: 'login' })} />;
     case 'login':
-      return <LoginForm onSubmit={login} onSignup={() => setScreen({ name: 'signup' })} />;
+      return <LoginForm onSubmit={login} initialError={screen.error} onSignup={() => setScreen({ name: 'signup' })} />;
     case 'mfaSetup':
       return <MfaSetup email={email} secret={screen.secret} onSubmit={screen.submit} />;
     case 'mfa':
