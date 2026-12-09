@@ -28,5 +28,5 @@ export default defineConfig({
   // amazon-cognito-identity-js expects Node's global object.
   define: { global: 'globalThis' },
   build: { sourcemap: false, target: 'es2022' },
-  test: { environment: 'node', include: ['src/**/*.test.ts'] },
+  test: { environment: 'node', include: ['src/**/*.test.ts', 'src/**/*.test.tsx'], setupFiles: ['src/test-setup.ts'] },
 });

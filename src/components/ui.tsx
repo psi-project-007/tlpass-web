@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import { checkMasterPassword, strengthScore, type MasterPasswordRule } from '@psi-project-007/tlpass-crypto';
+import { strengthScore } from '@psi-project-007/tlpass-crypto';
+import { MIN_LENGTH, checkRules, type RuleCheck } from '../auth/passwordRules';
 
 export function Logo({ small = false }: { small?: boolean }) {
   return (
@@ -89,19 +90,20 @@ export function StrengthMeter({ password }: { password: string }) {
   );
 }
 
-const RULES: Record<MasterPasswordRule, string> = {
-  length: 'At least 12 characters',
+const RULES: Record<Exclude<keyof RuleCheck, 'allMet'>, string> = {
+  length: `At least ${MIN_LENGTH} characters`,
   upper: 'An uppercase letter',
   lower: 'A lowercase letter',
-  digit: 'A number',
+  number: 'A number',
 };
 
+/** The live checklist on the signup form: each rule shows as met or not met (TLP-001). */
 export function RuleList({ password }: { password: string }) {
-  const failing = new Set(checkMasterPassword(password));
+  const check = checkRules(password);
   return (
-    <ul className="rules">
-      {(Object.keys(RULES) as MasterPasswordRule[]).map((r) => (
-        <li key={r} className={failing.has(r) ? '' : 'ok'}>
+    <ul className="rules" aria-label="Master password rules">
+      {(Object.keys(RULES) as (keyof typeof RULES)[]).map((r) => (
+        <li key={r} className={check[r] ? 'ok' : ''} data-met={check[r]}>
           {RULES[r]}
         </li>
       ))}

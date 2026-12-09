@@ -1,11 +1,13 @@
 import { useCallback, useRef, useState } from 'react';
+import { useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import { DecryptError, unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
 import { ApiError, api, type Profile } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { PRIORITY, decryptItem, encryptData, type Entry, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { useIdleLock } from './lib/useIdleLock';
-import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, Welcome } from './screens/AuthScreens';
+import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
@@ -13,6 +15,7 @@ import { Vault, type VaultActions } from './screens/Vault';
 type Screen =
   | { name: 'welcome' }
   | { name: 'signup' }
+  | { name: 'verifyEmail'; email: string; next: () => Promise<void> }
   | { name: 'login'; error?: string }
   | { name: 'mfaSetup'; secret: string; submit: (code: string) => Promise<void> }
   | { name: 'mfa'; submit: (code: string) => Promise<void> }
@@ -49,8 +52,41 @@ const pickData = (d: EntryData): EntryData => ({
   ...(d.lastUsedAt ? { lastUsedAt: d.lastUsedAt } : {}),
 });
 
+/** Each screen has its own URL. Busy keeps the URL of the step it belongs to. */
+const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
+  welcome: '/',
+  signup: '/signup',
+  verifyEmail: '/verify-email',
+  login: '/login',
+  mfaSetup: '/setup-mfa',
+  mfa: '/mfa',
+  recoveryShow: '/setup-recovery',
+  recoveryConfirm: '/setup-recovery',
+  locked: '/unlock',
+  vault: '/vault',
+};
+
+/** Screens that need no state, so they open straight from their URL. */
+const PUBLIC: Partial<Record<string, Screen>> = {
+  '/': { name: 'welcome' },
+  '/signup': { name: 'signup' },
+  '/login': { name: 'login' },
+};
+
 export function App() {
-  const [screen, setScreen] = useState<Screen>({ name: 'welcome' });
+  const [screen, setScreenState] = useState<Screen>(() => PUBLIC[window.location.pathname] ?? { name: 'welcome' });
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  const setScreen = useCallback(
+    (next: Screen) => {
+      setScreenState(next);
+      if (next.name === 'busy') return;
+      const search = next.name === 'verifyEmail' ? `?email=${encodeURIComponent(next.email)}` : '';
+      navigate(PATHS[next.name] + search);
+    },
+    [navigate],
+  );
   const [email, setEmail] = useState('');
   const [entries, setEntries] = useState<Entry[]>([]);
   // Keys and the signed-in identity live only in memory. Locking drops the Vault Key and entries.
@@ -114,17 +150,31 @@ export function App() {
     [afterSignIn],
   );
 
+  /**
+   * Signup (TLP-001): only the Auth Hash goes to Cognito. An email that is already
+   * registered gets exactly the same next screen as a new one.
+   */
   const signup = async (mail: string, password: string) => {
     const keys = await deriveKeys(password, mail);
     try {
       await auth.signUp(mail, keys.authHash);
-      const step = await auth.signIn(mail, keys.authHash);
-      wrappingKey.current = keys.wrappingKey;
-      setEmail(mail);
-      toStep(step);
     } catch (err) {
-      throw new Error(authMessage(err));
+      if (!(err instanceof AuthError && err.code === 'exists')) throw new Error(authMessage(err));
     }
+    setScreen({
+      name: 'verifyEmail',
+      email: mail,
+      next: async () => {
+        try {
+          const step = await auth.signIn(mail, keys.authHash);
+          wrappingKey.current = keys.wrappingKey;
+          setEmail(mail);
+          toStep(step);
+        } catch (err) {
+          throw new Error(authMessage(err));
+        }
+      },
+    });
   };
 
   const login = async (mail: string, password: string) => {
@@ -232,8 +282,22 @@ export function App() {
     logout: () => void logout(),
   };
 
+  // When the URL changes by itself (Back, Forward, a typed address): a public URL opens its
+  // screen; any other URL goes back to the screen the app is on, so no step can be skipped.
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  useEffect(() => {
+    const current = screenRef.current;
+    if (current.name === 'busy' || PATHS[current.name] === location.pathname) return;
+    const target = PUBLIC[location.pathname];
+    if (target) setScreenState(target);
+    else navigate(PATHS[current.name], { replace: true });
+  }, [location.pathname, navigate]);
+
   const autoLockMinutes = profile.current?.settings.autoLockMinutes ?? 5;
   const warning = useIdleLock(screen.name === 'vault', autoLockMinutes, lock);
+
+  if (screen.name === 'busy') return <Busy label={screen.label} />;
 
   switch (screen.name) {
     case 'welcome':
@@ -246,8 +310,8 @@ export function App() {
       return <MfaSetup email={email} secret={screen.secret} onSubmit={screen.submit} />;
     case 'mfa':
       return <MfaCode onSubmit={screen.submit} onCancel={() => void logout()} />;
-    case 'busy':
-      return <Busy label={screen.label} />;
+    case 'verifyEmail':
+      return <VerifyEmail email={screen.email} onContinue={screen.next} />;
     case 'recoveryShow':
       return <RecoveryKeyShow words={screen.words} onNext={() => setScreen({ name: 'recoveryConfirm', words: screen.words })} />;
     case 'recoveryConfirm':

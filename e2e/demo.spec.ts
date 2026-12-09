@@ -5,11 +5,15 @@ const email = `demo-${Date.now()}@example.test`;
 const master = 'Correct-Horse-Battery-42';
 
 async function signUp(page: Page): Promise<string[]> {
+  // The breach check gets an empty range, so the demo password counts as not breached.
+  await page.route('https://api.pwnedpasswords.com/range/*', (route) => route.fulfill({ status: 200, body: '' }));
   await page.goto('/');
   await page.getByRole('button', { name: 'Create an account' }).click();
   await page.getByLabel('Email').fill(email);
   await page.locator('input[name=master]').fill(master);
   await page.locator('input[name=confirm]').fill(master);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible({ timeout: 30_000 });
   await page.getByRole('button', { name: 'Continue' }).click();
 
   await expect(page.getByRole('heading', { name: 'Set up two-step login' })).toBeVisible({ timeout: 30_000 });
