@@ -1,0 +1,75 @@
+name: Deploy dev portal
+
+# The dev portal is served from S3 through CloudFront in tlpass-dev (DEC-026).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: eu-central-1
+  STACK: tlpass-dev
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          registry-url: https://npm.pkg.github.com
+          scope: '@psi-project-007'
+
+      - run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::973679386229:role/tlpass-dev-web-deploy
+          aws-region: ${{ env.AWS_REGION }}
+
+      # The build settings are the stack outputs, so nothing is kept in repository variables.
+      - name: Read stack outputs
+        run: |
+          aws cloudformation describe-stacks --stack-name "$STACK" \
+            --query 'Stacks[0].Outputs[].[OutputKey,OutputValue]' --output text |
+          while read -r key value; do
+            case "$key" in
+              ApiUrl) echo "VITE_API_URL=$value" ;;
+              UserPoolId) echo "VITE_USER_POOL_ID=$value" ;;
+              UserPoolClientId) echo "VITE_USER_POOL_CLIENT_ID=$value" ;;
+              AppBucket) echo "APP_BUCKET=$value" ;;
+              DistributionId) echo "DISTRIBUTION_ID=$value" ;;
+              AppUrl) echo "APP_URL=$value" ;;
+            esac
+          done >> "$GITHUB_ENV"
+
+      - run: npm run build
+
+      # Hashed assets first, so the new index.html never points at a missing file.
+      - name: Upload
+        run: |
+          aws s3 sync dist/assets "s3://$APP_BUCKET/assets" \
+            --cache-control 'public, max-age=31536000, immutable'
+          aws s3 sync dist "s3://$APP_BUCKET" --exclude 'assets/*' \
+            --cache-control 'no-cache'
+          aws s3 sync dist "s3://$APP_BUCKET" --delete --size-only
+
+      - name: Invalidate cache
+        run: |
+          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths '/*' \
+            --query 'Invalidation.Id' --output text
+          echo "Portal: $APP_URL" >> "$GITHUB_STEP_SUMMARY"
