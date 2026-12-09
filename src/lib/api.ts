@@ -1,0 +1,72 @@
+import type { KdfSettings } from '@psi-project-007/tlpass-crypto';
+import { config } from '../config';
+import { auth } from './auth';
+
+export interface Profile {
+  kdf: KdfSettings;
+  slots: { master: string; recovery: string };
+  settings: { autoLockMinutes: number; lockOnSleep: boolean };
+  recoveryConfirmed: boolean;
+  emailVerified: boolean;
+  createdAt: string;
+}
+
+export type Priority = 'high' | 'medium' | 'low';
+
+/** An entry as the server stores it: only dates, priority and version are readable. */
+export interface StoredItem {
+  id: string;
+  data: string;
+  priority: Priority;
+  lastChangedAt: string;
+  deletedAt?: string;
+  purgeAt?: string;
+  version: number;
+  updatedAt: string;
+}
+
+export class ApiError extends Error {
+  constructor(public readonly status: number, public readonly code: string, public readonly body?: unknown) {
+    super(`${status} ${code}`);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown, signedIn = true): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (signedIn) {
+    const token = await auth.idToken();
+    if (config.offline) headers['x-local-user'] = token.replace(/^offline:/, '');
+    else headers.authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(config.apiUrl + path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store',
+    credentials: 'omit',
+  });
+  const text = await res.text();
+  const json = text ? JSON.parse(text) : undefined;
+  if (!res.ok) throw new ApiError(res.status, json?.error ?? 'error', json);
+  return json as T;
+}
+
+export const api = {
+  prelogin: (email: string) =>
+    request<{ kdf: KdfSettings }>('GET', `/prelogin?email=${encodeURIComponent(email)}`, undefined, false),
+  getProfile: () => request<Profile>('GET', '/profile'),
+  createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>
+    request<Profile>('POST', '/profile', body),
+  confirmRecovery: () => request<void>('POST', '/profile/recovery-confirmed'),
+
+  listItems: () => request<{ items: StoredItem[] }>('GET', '/items').then((r) => r.items),
+  createItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt'>) =>
+    request<StoredItem>('POST', '/items', item),
+  updateItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt' | 'version'>) =>
+    request<StoredItem>('PUT', `/items/${item.id}`, item),
+  trashItem: (id: string) => request<StoredItem>('POST', `/items/${id}/trash`),
+  restoreItem: (id: string) => request<StoredItem>('POST', `/items/${id}/restore`),
+  deleteItem: (id: string) => request<void>('DELETE', `/items/${id}`),
+  emptyTrash: () => request<void>('DELETE', '/items/trash'),
+};

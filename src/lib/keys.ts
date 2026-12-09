@@ -1,0 +1,35 @@
+import {
+  DEFAULT_KDF_SETTINGS,
+  createVaultKey,
+  deriveMasterKey,
+  deriveRecoveryKeys,
+  generateRecoveryWords,
+  splitKeys,
+  unwrapVaultKey,
+  wrapVaultKey,
+  type KdfSettings,
+} from '@psi-project-007/tlpass-crypto';
+
+/** Master password + email → Auth Hash (for Cognito) and the key that wraps the Vault Key. */
+export async function deriveKeys(password: string, email: string, kdf: KdfSettings = DEFAULT_KDF_SETTINGS) {
+  const masterKey = (await deriveMasterKey(password, email, kdf)) as Uint8Array<ArrayBuffer>;
+  return splitKeys(masterKey); // overwrites masterKey
+}
+
+/**
+ * Creates the Vault Key, wraps it under the master wrapping key and a new recovery key,
+ * and returns the words to show once. The Vault Key handed back is non-extractable.
+ */
+export async function createVault(wrappingKey: CryptoKey) {
+  const words = await generateRecoveryWords();
+  const recovery = await deriveRecoveryKeys(words.join(' '));
+  const extractable = await createVaultKey();
+  const master = await wrapVaultKey(extractable, wrappingKey);
+  const slots = { master, recovery: await wrapVaultKey(extractable, recovery.slotKey) };
+  const vaultKey = await unwrapVaultKey(master, wrappingKey);
+  return {
+    words,
+    vaultKey,
+    profile: { kdf: { ...DEFAULT_KDF_SETTINGS }, slots, recoveryVerifier: recovery.verifier },
+  };
+}

@@ -156,3 +156,7 @@ vite.config.ts.timestamp-*
 cdk.out/
 coverage/
 *.csv
+
+# Playwright
+test-results/
+playwright-report/
