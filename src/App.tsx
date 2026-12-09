@@ -1,0 +1,284 @@
+import { useCallback, useRef, useState } from 'react';
+import { DecryptError, unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
+import { ApiError, api, type Profile } from './lib/api';
+import { AuthError, auth, type SignInStep } from './lib/auth';
+import { PRIORITY, decryptItem, encryptData, type Entry, type EntryData } from './lib/entries';
+import { createVault, deriveKeys } from './lib/keys';
+import { useIdleLock } from './lib/useIdleLock';
+import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, Welcome } from './screens/AuthScreens';
+import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
+import { Unlock } from './screens/Unlock';
+import { Vault, type VaultActions } from './screens/Vault';
+
+type Screen =
+  | { name: 'welcome' }
+  | { name: 'signup' }
+  | { name: 'login' }
+  | { name: 'mfaSetup'; secret: string; submit: (code: string) => Promise<void> }
+  | { name: 'mfa'; submit: (code: string) => Promise<void> }
+  | { name: 'busy'; label: string }
+  | { name: 'recoveryShow'; words: string[] }
+  | { name: 'recoveryConfirm'; words: string[] }
+  | { name: 'locked' }
+  | { name: 'vault' };
+
+/** Messages are deliberately general, so a failure never shows which part was wrong (TLP-004). */
+function authMessage(err: unknown): string {
+  if (err instanceof AuthError) {
+    switch (err.code) {
+      case 'credentials':
+        return 'Email, master password or code is not right.';
+      case 'code':
+        return 'That code did not work. Wait for the next one and try again.';
+      case 'exists':
+        return 'An account with this email already exists. Log in instead.';
+      case 'expired':
+        return 'Your session ended. Log in again.';
+    }
+  }
+  return 'Something went wrong. Try again.';
+}
+
+const pickData = (d: EntryData): EntryData => ({
+  name: d.name,
+  url: d.url,
+  username: d.username,
+  password: d.password,
+  notes: d.notes,
+  category: d.category,
+  ...(d.lastUsedAt ? { lastUsedAt: d.lastUsedAt } : {}),
+});
+
+export function App() {
+  const [screen, setScreen] = useState<Screen>({ name: 'welcome' });
+  const [email, setEmail] = useState('');
+  const [entries, setEntries] = useState<Entry[]>([]);
+  // Keys and the signed-in identity live only in memory. Locking drops the Vault Key and entries.
+  const vaultKey = useRef<CryptoKey | null>(null);
+  const wrappingKey = useRef<CryptoKey | null>(null);
+  const userId = useRef('');
+  const profile = useRef<Profile | null>(null);
+
+  const loadEntries = useCallback(async () => {
+    const key = vaultKey.current;
+    if (!key) return;
+    const items = await api.listItems();
+    const decrypted = await Promise.all(items.map((it) => decryptItem(key, userId.current, it).catch(() => null)));
+    setEntries(decrypted.filter((e): e is Entry => e !== null));
+  }, []);
+
+  const openVault = useCallback(async () => {
+    setScreen({ name: 'busy', label: 'Decrypting your vault…' });
+    await loadEntries();
+    setScreen({ name: 'vault' });
+  }, [loadEntries]);
+
+  /** After Cognito accepts the code: load the profile, or create the vault on first sign-in. */
+  const afterSignIn = useCallback(async () => {
+    const wk = wrappingKey.current!;
+    userId.current = await auth.userId();
+    try {
+      profile.current = await api.getProfile();
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 404)) throw err;
+      setScreen({ name: 'busy', label: 'Creating your vault…' });
+      const vault = await createVault(wk);
+      profile.current = await api.createProfile(vault.profile);
+      vaultKey.current = vault.vaultKey;
+      wrappingKey.current = null;
+      setScreen({ name: 'recoveryShow', words: vault.words });
+      return;
+    }
+    vaultKey.current = await unwrapVaultKey(profile.current.slots.master, wk);
+    wrappingKey.current = null;
+    await openVault();
+  }, [openVault]);
+
+  const toStep = useCallback(
+    (step: SignInStep) => {
+      const submit = async (code: string) => {
+        try {
+          await step.submit(code);
+        } catch (err) {
+          throw new Error(authMessage(err));
+        }
+        try {
+          await afterSignIn();
+        } catch {
+          setScreen({ name: 'login' });
+        }
+      };
+      setScreen(step.kind === 'mfaSetup' ? { name: 'mfaSetup', secret: step.secret, submit } : { name: 'mfa', submit });
+    },
+    [afterSignIn],
+  );
+
+  const signup = async (mail: string, password: string) => {
+    const keys = await deriveKeys(password, mail);
+    try {
+      await auth.signUp(mail, keys.authHash);
+      const step = await auth.signIn(mail, keys.authHash);
+      wrappingKey.current = keys.wrappingKey;
+      setEmail(mail);
+      toStep(step);
+    } catch (err) {
+      throw new Error(authMessage(err));
+    }
+  };
+
+  const login = async (mail: string, password: string) => {
+    try {
+      const { kdf } = await api.prelogin(mail);
+      const keys = await deriveKeys(password, mail, kdf);
+      const step = await auth.signIn(mail, keys.authHash);
+      wrappingKey.current = keys.wrappingKey;
+      setEmail(mail);
+      toStep(step);
+    } catch (err) {
+      throw new Error(authMessage(err));
+    }
+  };
+
+  const lock = useCallback(() => {
+    vaultKey.current = null;
+    setEntries([]);
+    setScreen({ name: 'locked' });
+  }, []);
+
+  const logout = useCallback(async () => {
+    vaultKey.current = null;
+    wrappingKey.current = null;
+    profile.current = null;
+    userId.current = '';
+    setEntries([]);
+    setEmail('');
+    await auth.signOut().catch(() => undefined);
+    setScreen({ name: 'welcome' });
+  }, []);
+
+  /** Unlock inside the session: master password only, no MFA (TLP-013). */
+  const unlock = async (password: string): Promise<boolean> => {
+    const p = profile.current!;
+    const { wrappingKey: wk } = await deriveKeys(password, email, p.kdf);
+    try {
+      vaultKey.current = await unwrapVaultKey(p.slots.master, wk);
+    } catch (err) {
+      if (err instanceof DecryptError) return false;
+      throw err;
+    }
+    try {
+      await openVault();
+    } catch {
+      await logout();
+    }
+    return true;
+  };
+
+  const save = async (id: string, data: EntryData, version?: number, lastChangedAt?: string) => {
+    const key = vaultKey.current!;
+    const body = {
+      id,
+      data: await encryptData(key, userId.current, id, pickData(data)),
+      priority: PRIORITY[data.category],
+      lastChangedAt: lastChangedAt ?? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    };
+    const stored = version === undefined ? await api.createItem(body) : await api.updateItem({ ...body, version });
+    const entry = await decryptItem(key, userId.current, stored);
+    setEntries((all) => [...all.filter((e) => e.id !== id), entry]);
+  };
+
+  const conflictAware = async (fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        await loadEntries();
+        throw new Error('This entry was changed on another device. The latest version is loaded; make your change again.');
+      }
+      if (err instanceof AuthError) {
+        await logout();
+      }
+      throw new Error('Could not save. Check your connection and try again.');
+    }
+  };
+
+  const replace = async (stored: Promise<import('./lib/api').StoredItem>) => {
+    const item = await stored;
+    const entry = await decryptItem(vaultKey.current!, userId.current, item);
+    setEntries((all) => all.map((e) => (e.id === entry.id ? entry : e)));
+  };
+
+  const actions: VaultActions = {
+    add: (data) => conflictAware(() => save(crypto.randomUUID(), data)),
+    update: (entry, data) =>
+      conflictAware(() =>
+        save(entry.id, data, entry.version, data.password === entry.password ? entry.lastChangedAt : undefined),
+      ),
+    trash: (entry) => conflictAware(() => replace(api.trashItem(entry.id))),
+    restore: (entry) => conflictAware(() => replace(api.restoreItem(entry.id))),
+    remove: (entry) =>
+      conflictAware(async () => {
+        await api.deleteItem(entry.id);
+        setEntries((all) => all.filter((e) => e.id !== entry.id));
+      }),
+    emptyTrash: () =>
+      conflictAware(async () => {
+        await api.emptyTrash();
+        setEntries((all) => all.filter((e) => !e.deletedAt));
+      }),
+    reload: loadEntries,
+    lock,
+    logout: () => void logout(),
+  };
+
+  const autoLockMinutes = profile.current?.settings.autoLockMinutes ?? 5;
+  const warning = useIdleLock(screen.name === 'vault', autoLockMinutes, lock);
+
+  switch (screen.name) {
+    case 'welcome':
+      return <Welcome onSignup={() => setScreen({ name: 'signup' })} onLogin={() => setScreen({ name: 'login' })} />;
+    case 'signup':
+      return <SignupForm onSubmit={signup} onLogin={() => setScreen({ name: 'login' })} />;
+    case 'login':
+      return <LoginForm onSubmit={login} onSignup={() => setScreen({ name: 'signup' })} />;
+    case 'mfaSetup':
+      return <MfaSetup email={email} secret={screen.secret} onSubmit={screen.submit} />;
+    case 'mfa':
+      return <MfaCode onSubmit={screen.submit} onCancel={() => void logout()} />;
+    case 'busy':
+      return <Busy label={screen.label} />;
+    case 'recoveryShow':
+      return <RecoveryKeyShow words={screen.words} onNext={() => setScreen({ name: 'recoveryConfirm', words: screen.words })} />;
+    case 'recoveryConfirm':
+      return (
+        <RecoveryKeyConfirm
+          words={screen.words}
+          onBack={() => setScreen({ name: 'recoveryShow', words: screen.words })}
+          onDone={async () => {
+            await api.confirmRecovery();
+            await openVault();
+          }}
+        />
+      );
+    case 'locked':
+      return <Unlock email={email} onUnlock={unlock} onLogout={() => void logout()} />;
+    case 'vault':
+      return (
+        <>
+          <Vault email={email} entries={entries} actions={actions} />
+          {warning !== null && (
+            <div className="modal-backdrop" role="alertdialog" aria-label="Auto-lock warning">
+              <div className="modal small-modal">
+                <h2>Still there?</h2>
+                <p>Your vault locks in {warning} seconds because of inactivity.</p>
+                <div className="actions end">
+                  <button className="secondary" onClick={lock}>Lock now</button>
+                  <button className="primary" onClick={() => window.dispatchEvent(new Event('keydown'))}>Stay unlocked</button>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      );
+  }
+}

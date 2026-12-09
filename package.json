@@ -1,0 +1,33 @@
+{
+  "name": "tlpass-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "dev:offline": "VITE_AUTH=offline VITE_API_URL=http://127.0.0.1:8787 vite"
+  },
+  "dependencies": {
+    "@psi-project-007/tlpass-crypto": "0.1.0",
+    "amazon-cognito-identity-js": "6.3.22",
+    "qrcode": "1.5.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/qrcode": "1.5.6",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "^6.0.3",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}
