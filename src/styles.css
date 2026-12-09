@@ -183,3 +183,12 @@ input[type='range'] { padding: 0; border: none; box-shadow: none; accent-color: 
   .auth-page { background: none; }
   .card { box-shadow: none; }
 }
+
+.warning {
+  border-left: 3px solid #d97706;
+  background: #fffbeb;
+  color: #92400e;
+  padding: 0.5rem 0.75rem;
+  border-radius: 4px;
+  font-size: 0.9rem;
+}

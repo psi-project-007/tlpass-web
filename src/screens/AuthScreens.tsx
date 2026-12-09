@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
-import { checkMasterPassword, isPwned } from '@psi-project-007/tlpass-crypto';
+import { isBreached } from '../auth/breachCheck';
+import { checkRules } from '../auth/passwordRules';
 import { Card, ErrorText, Field, PasswordInput, RuleList, Spinner, StrengthMeter } from '../components/ui';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -27,6 +28,9 @@ export function Welcome({ onSignup, onLogin }: { onSignup: () => void; onLogin: 
   );
 }
 
+/** Shown above the signup button (TLP-001). */
+export const NO_RECOVERY_WARNING = 'Your master password cannot be recovered without a recovery method.';
+
 export function SignupForm(props: {
   onSubmit: (email: string, password: string) => Promise<void>;
   onLogin: () => void;
@@ -37,21 +41,32 @@ export function SignupForm(props: {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
 
+  const rules = checkRules(password);
+  const mismatch = confirm !== '' && password !== confirm;
+  const ready = EMAIL.test(email.trim()) && rules.allMet && password === confirm;
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!EMAIL.test(email.trim())) return setError('Enter a valid email address.');
-    if (checkMasterPassword(password).length) return setError('Your master password does not meet every rule yet.');
-    if (password !== confirm) return setError('The two passwords do not match.');
+    // The button is disabled until this holds; nothing reaches Cognito otherwise.
+    if (!ready) return;
     try {
       setBusy('Checking known data breaches…');
-      const pwned = await isPwned(password);
-      if (pwned.status === 'pwned') {
-        setBusy('');
-        return setError('This password appears in known data breaches. Choose another one.');
+      let breached: boolean;
+      try {
+        breached = await isBreached(password);
+      } catch {
+        setError("We couldn't check known data breaches. Check your connection and try again.");
+        return;
+      }
+      if (breached) {
+        setError('This password appears in a known data breach. Choose a different master password.');
+        return;
       }
       setBusy('Creating your keys…');
       await props.onSubmit(email.trim(), password);
+      setPassword('');
+      setConfirm('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Try again.');
     } finally {
@@ -60,7 +75,7 @@ export function SignupForm(props: {
   };
 
   return (
-    <Card title="Create your account" subtitle="Your master password is the only key to your vault. We can't reset it for you, so pick one you will remember.">
+    <Card title="Create your account" subtitle="One master password unlocks your vault. It never leaves this browser.">
       <form onSubmit={submit} noValidate>
         <Field label="Email">
           <input type="email" value={email} autoComplete="username" autoFocus onChange={(e) => setEmail(e.target.value)} />
@@ -73,11 +88,39 @@ export function SignupForm(props: {
         <Field label="Confirm master password">
           <PasswordInput value={confirm} onChange={setConfirm} autoComplete="new-password" name="confirm" />
         </Field>
+        {mismatch && <ErrorText>The two passwords do not match.</ErrorText>}
         <p className="muted small">We check your master password against known breaches using k-anonymity: only the first 5 characters of its SHA-1 hash leave this browser.</p>
+        <p className="warning" role="note">{NO_RECOVERY_WARNING}</p>
         <ErrorText>{error}</ErrorText>
-        <button className="primary block" disabled={!!busy}>{busy ? <Spinner label={busy} /> : 'Continue'}</button>
+        <button className="primary block" disabled={!ready || !!busy}>{busy ? <Spinner label={busy} /> : 'Continue'}</button>
       </form>
       <p className="switch">Already have an account? <button className="link" onClick={props.onLogin}>Log in</button></p>
+    </Card>
+  );
+}
+
+/**
+ * The screen after signup, the same for a new and an already registered email (TLP-001).
+ * Email verification (TLP-002) is deferred by DEC-024, so it leads on to two-step login setup.
+ */
+export function VerifyEmail({ email, onContinue }: { email: string; onContinue: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const go = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      await onContinue();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong. Try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title="Check your inbox" subtitle={<>If <strong>{email}</strong> can be registered, your account is ready. Email verification is not switched on yet, so you can continue straight to two-step login.</>}>
+      <ErrorText>{error}</ErrorText>
+      <button className="primary block" onClick={go} disabled={busy}>{busy ? <Spinner label="Signing in…" /> : 'Continue'}</button>
     </Card>
   );
 }
