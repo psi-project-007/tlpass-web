@@ -1,0 +1,163 @@
+import { Amplify } from 'aws-amplify';
+import {
+  confirmSignIn,
+  fetchAuthSession,
+  signIn as amplifySignIn,
+  signOut as amplifySignOut,
+  signUp as amplifySignUp,
+  type SignInOutput,
+} from 'aws-amplify/auth';
+import { cognitoUserPoolsTokenProvider } from 'aws-amplify/auth/cognito';
+import { IndexedDbStore, SplitTokenStorage, type PersistentStore } from './tokenStorage';
+
+/** What Cognito asks for after SRP accepts the Auth Hash. MFA is always required in TLPass. */
+export type NextStep = { step: 'totpSetup' } | { step: 'totpCode' } | { step: 'done' };
+
+export type AuthErrorCode = 'credentials' | 'code' | 'exists' | 'expired' | 'other';
+
+export class AuthError extends Error {
+  constructor(public readonly code: AuthErrorCode, message?: string) {
+    super(message ?? code);
+  }
+}
+
+export interface TotpSetup {
+  /** The base32 key the user types into an authenticator app. */
+  secret: string;
+  /** The `otpauth://` URI for the QR code. */
+  uri: string;
+}
+
+export const TOTP_ISSUER = 'TLPass';
+
+export function totpUri(email: string, secret: string): string {
+  return `otpauth://totp/${TOTP_ISSUER}:${encodeURIComponent(email)}?secret=${secret}&issuer=${TOTP_ISSUER}`;
+}
+
+/** Maps Cognito exception names to the few cases the screens show. Messages are never logged. */
+export function mapError(err: unknown): AuthError {
+  if (err instanceof AuthError) return err;
+  const name = (err as { name?: string } | null)?.name;
+  switch (name) {
+    case 'NotAuthorizedException':
+    case 'UserNotFoundException':
+      return new AuthError('credentials');
+    case 'CodeMismatchException':
+    case 'EnableSoftwareTokenMFAException':
+      return new AuthError('code');
+    case 'UsernameExistsException':
+      return new AuthError('exists');
+    case 'ExpiredCodeException':
+    case 'NoSessionFoundException':
+    case 'UserUnAuthenticatedException':
+      return new AuthError('expired');
+    default:
+      return new AuthError('other', (err as { message?: string } | null)?.message);
+  }
+}
+
+function toNextStep(out: SignInOutput): NextStep {
+  switch (out.nextStep.signInStep) {
+    case 'CONTINUE_SIGN_IN_WITH_TOTP_SETUP':
+      return { step: 'totpSetup' };
+    case 'CONFIRM_SIGN_IN_WITH_TOTP_CODE':
+      return { step: 'totpCode' };
+    case 'DONE':
+      return { step: 'done' };
+    default:
+      // Cognito is set up for TOTP only, so any other step is a misconfiguration.
+      throw new AuthError('other', `Unexpected sign-in step ${out.nextStep.signInStep}`);
+  }
+}
+
+/**
+ * The portal's Cognito client (Amplify v6 Auth). Sign-in uses SRP, so neither the master
+ * password nor the Auth Hash is sent. Used by signup, login and unlock.
+ */
+export class AuthClient {
+  private setup: TotpSetup | null = null;
+
+  constructor(userPoolId: string, userPoolClientId: string, store: PersistentStore = new IndexedDbStore()) {
+    Amplify.configure({ Auth: { Cognito: { userPoolId, userPoolClientId } } });
+    cognitoUserPoolsTokenProvider.setKeyValueStorage(new SplitTokenStorage(store));
+  }
+
+  async signUp(email: string, authHash: string): Promise<void> {
+    try {
+      await amplifySignUp({ username: email, password: authHash, options: { userAttributes: { email } } });
+    } catch (err) {
+      throw mapError(err);
+    }
+  }
+
+  /** Completes SRP with the Auth Hash and returns the next step: TOTP setup, TOTP code or done. */
+  async signIn(email: string, authHash: string): Promise<NextStep> {
+    this.setup = null;
+    try {
+      // A previous user may still be signed in on this page; Amplify refuses a second sign-in.
+      await amplifySignOut().catch(() => undefined);
+      const out = await amplifySignIn({ username: email, password: authHash, options: { authFlowType: 'USER_SRP_AUTH' } });
+      if (out.nextStep.signInStep === 'CONTINUE_SIGN_IN_WITH_TOTP_SETUP') {
+        const secret = out.nextStep.totpSetupDetails.sharedSecret;
+        this.setup = { secret, uri: totpUri(email, secret) };
+      }
+      return toNextStep(out);
+    } catch (err) {
+      throw mapError(err);
+    }
+  }
+
+  /** The key and QR URI for the pending TOTP setup step. */
+  setUpTotp(): TotpSetup {
+    if (!this.setup) throw new AuthError('other', 'No TOTP setup is pending');
+    return this.setup;
+  }
+
+  /** Finishes TOTP setup with the first code from the authenticator app. */
+  async verifyTotpSetup(code: string): Promise<NextStep> {
+    return this.confirm(code);
+  }
+
+  /** Answers the TOTP challenge at login. */
+  async confirmTotp(code: string): Promise<NextStep> {
+    return this.confirm(code);
+  }
+
+  private async confirm(code: string): Promise<NextStep> {
+    try {
+      const next = toNextStep(await confirmSignIn({ challengeResponse: code }));
+      if (next.step === 'done') this.setup = null;
+      return next;
+    } catch (err) {
+      throw mapError(err);
+    }
+  }
+
+  /** A valid ID token, refreshed with the refresh token when needed. */
+  async idToken(): Promise<string> {
+    const token = await this.session();
+    return token.toString();
+  }
+
+  /** The Cognito user id (sub), which binds each entry to its owner. */
+  async userId(): Promise<string> {
+    const token = await this.session();
+    return String(token.payload.sub);
+  }
+
+  private async session() {
+    try {
+      const { tokens } = await fetchAuthSession();
+      if (!tokens?.idToken) throw new AuthError('expired');
+      return tokens.idToken;
+    } catch (err) {
+      throw mapError(err);
+    }
+  }
+
+  /** Revokes the refresh token and clears all tokens, in memory and in IndexedDB. */
+  async signOut(): Promise<void> {
+    this.setup = null;
+    await amplifySignOut().catch(() => undefined);
+  }
+}
