@@ -29,8 +29,10 @@ Installing needs a GitHub token with `read:packages` for `@psi-project-007/tlpas
 npm ci
 npm run dev:offline   # fake login and tlpass-api's local server (run `go run ./cmd/local` in tlpass-api)
 npm test              # unit tests
-npm run e2e           # the demo path in Chromium, starting both servers itself
+npm run e2e           # the demo path and the signup tests in Chromium, starting both servers itself
 ```
+
+The signup tests (`e2e/signup.spec.ts`) also run against the dev stack: start `npm run dev` with the dev values, then `TLPASS_E2E_URL=http://localhost:5173 npx playwright test signup.spec.ts`. They stub the breach check unless `TLPASS_E2E_LIVE_HIBP=1`.
 
 To run against the dev stack instead, put the three values above in `.env.development.local` as `VITE_API_URL`, `VITE_USER_POOL_ID` and `VITE_USER_POOL_CLIENT_ID`, then `npm run dev`.
 
