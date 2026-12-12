@@ -1,8 +1,7 @@
-import { useCallback, useRef, useState } from 'react';
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import { DecryptError, unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
-import { ApiError, api, type Profile } from './lib/api';
+import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
+import { ApiError, api } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
@@ -13,6 +12,7 @@ import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } 
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
+import { WrongPasswordError, vaultStore } from './vault/store';
 
 type Screen =
   | { name: 'welcome' }
@@ -99,19 +99,18 @@ export function App() {
     [navigate],
   );
   const [email, setEmail] = useState('');
-  const [entries, setEntries] = useState<Entry[]>([]);
-  // Keys and the signed-in identity live only in memory. Locking drops the Vault Key and entries.
-  const vaultKey = useRef<CryptoKey | null>(null);
+  // The Vault Key, decrypted entries and profile live in the in-memory vault store (TLP-013).
+  // Locking drops the Vault Key and entries. The wrapping key is held only during sign-in.
+  const { entries } = useSyncExternalStore(vaultStore.subscribe, vaultStore.getSnapshot);
   const wrappingKey = useRef<CryptoKey | null>(null);
   const userId = useRef('');
-  const profile = useRef<Profile | null>(null);
 
   const loadEntries = useCallback(async () => {
-    const key = vaultKey.current;
+    const key = vaultStore.key;
     if (!key) return;
     const items = await api.listItems();
     const decrypted = await Promise.all(items.map((it) => decryptItem(key, userId.current, it).catch(() => null)));
-    setEntries(decrypted.filter((e): e is Entry => e !== null));
+    vaultStore.setEntries(key, () => decrypted.filter((e): e is Entry => e !== null));
   }, []);
 
   const openVault = useCallback(async () => {
@@ -125,19 +124,21 @@ export function App() {
     const wk = wrappingKey.current!;
     userId.current = await auth.userId();
     await api.startSession();
+    let profile;
     try {
-      profile.current = await api.getProfile();
+      profile = await api.getProfile();
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 404)) throw err;
       setScreen({ name: 'busy', label: 'Creating your vault…' });
       const vault = await createVault(wk);
-      profile.current = await api.createProfile(vault.profile);
-      vaultKey.current = vault.vaultKey;
+      vaultStore.setProfile(await api.createProfile(vault.profile));
+      vaultStore.open(vault.vaultKey);
       wrappingKey.current = null;
       setScreen({ name: 'recoveryShow', words: vault.words });
       return;
     }
-    vaultKey.current = await unwrapVaultKey(profile.current.slots.master, wk);
+    vaultStore.setProfile(profile);
+    vaultStore.open(await unwrapVaultKey(profile.slots.master, wk));
     wrappingKey.current = null;
     await openVault();
   }, [openVault]);
@@ -150,8 +151,7 @@ export function App() {
     (step: SignInStep, mode: 'signup' | 'login') => {
       const failLogin = async () => {
         wrappingKey.current = null;
-        vaultKey.current = null;
-        profile.current = null;
+        vaultStore.clear();
         await auth.signOut().catch(() => undefined);
         setScreen({ name: 'login', error: LOGIN_FAILED });
       };
@@ -220,10 +220,9 @@ export function App() {
   };
 
   const lock = useCallback(() => {
-    vaultKey.current = null;
-    setEntries([]);
+    vaultStore.lock();
     setScreen({ name: 'locked' });
-  }, []);
+  }, [setScreen]);
 
   /**
    * Logout (TLP-006): drop the keys and entries, end the sign-in (RevokeToken, DELETE
@@ -231,11 +230,9 @@ export function App() {
    * page, so no vault page is left in history and nothing decrypted survives in memory.
    */
   const logout = useCallback(async (announce = true) => {
-    vaultKey.current = null;
+    vaultStore.clear();
     wrappingKey.current = null;
-    profile.current = null;
     userId.current = '';
-    setEntries([]);
     setEmail('');
     setScreenState({ name: 'busy', label: 'Logging out…' });
     await endSignIn({
@@ -260,14 +257,16 @@ export function App() {
     return () => window.removeEventListener('pageshow', reload);
   }, []);
 
-  /** Unlock inside the session: master password only, no MFA (TLP-013). */
+  /**
+   * Unlock inside the session (TLP-013): master password only, no MFA and no Cognito call.
+   * The keys are derived here from the profile kept in memory; nothing is sent.
+   */
   const unlock = async (password: string): Promise<boolean> => {
-    const p = profile.current!;
-    const { wrappingKey: wk } = await deriveKeys(password, email, p.kdf);
     try {
-      vaultKey.current = await unwrapVaultKey(p.slots.master, wk);
+      await vaultStore.unlock(password, email, () => api.getProfile());
     } catch (err) {
-      if (err instanceof DecryptError) return false;
+      // TLP-018 (TPASS-175) will report the failure with POST /unlock/failed.
+      if (err instanceof WrongPasswordError) return false;
       throw err;
     }
     try {
@@ -279,7 +278,7 @@ export function App() {
   };
 
   const save = async (id: string, data: EntryData, version?: number, lastChangedAt?: string) => {
-    const key = vaultKey.current!;
+    const key = vaultStore.key!;
     const body = {
       id,
       data: await encryptData(key, userId.current, id, pickData(data)),
@@ -288,7 +287,7 @@ export function App() {
     };
     const stored = version === undefined ? await api.createItem(body) : await api.updateItem({ ...body, version });
     const entry = await decryptItem(key, userId.current, stored);
-    setEntries((all) => [...all.filter((e) => e.id !== id), entry]);
+    vaultStore.setEntries(key, (all) => [...all.filter((e) => e.id !== id), entry]);
   };
 
   const conflictAware = async (fn: () => Promise<void>) => {
@@ -308,8 +307,9 @@ export function App() {
 
   const replace = async (stored: Promise<import('./lib/api').StoredItem>) => {
     const item = await stored;
-    const entry = await decryptItem(vaultKey.current!, userId.current, item);
-    setEntries((all) => all.map((e) => (e.id === entry.id ? entry : e)));
+    const key = vaultStore.key!;
+    const entry = await decryptItem(key, userId.current, item);
+    vaultStore.setEntries(key, (all) => all.map((e) => (e.id === entry.id ? entry : e)));
   };
 
   const actions: VaultActions = {
@@ -323,12 +323,12 @@ export function App() {
     remove: (entry) =>
       conflictAware(async () => {
         await api.deleteItem(entry.id);
-        setEntries((all) => all.filter((e) => e.id !== entry.id));
+        vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => e.id !== entry.id));
       }),
     emptyTrash: () =>
       conflictAware(async () => {
         await api.emptyTrash();
-        setEntries((all) => all.filter((e) => !e.deletedAt));
+        vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => !e.deletedAt));
       }),
     reload: loadEntries,
     lock,
@@ -347,7 +347,7 @@ export function App() {
     else navigate(PATHS[current.name], { replace: true });
   }, [location.pathname, navigate]);
 
-  const autoLockMinutes = profile.current?.settings.autoLockMinutes ?? 5;
+  const autoLockMinutes = vaultStore.profile?.settings.autoLockMinutes ?? 5;
   const warning = useIdleLock(screen.name === 'vault', autoLockMinutes, lock);
 
   if (screen.name === 'busy') return <Busy label={screen.label} />;
