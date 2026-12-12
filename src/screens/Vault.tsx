@@ -18,6 +18,7 @@ export interface VaultActions {
   reload: () => Promise<void>;
   lock: () => void;
   logout: () => void;
+  openSettings: () => void;
 }
 
 function initials(name: string) {
@@ -99,7 +100,12 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           aria-label="Search"
         />
       }
-      tools={<button className="secondary" onClick={() => setShowGenerator(!showGenerator)}>Generator</button>}
+      tools={
+        <>
+          <button className="secondary" onClick={() => setShowGenerator(!showGenerator)}>Generator</button>
+          <button className="secondary" onClick={actions.openSettings}>Settings</button>
+        </>
+      }
     >
 
       <div className="layout">

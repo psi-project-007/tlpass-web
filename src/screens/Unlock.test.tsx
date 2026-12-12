@@ -133,7 +133,7 @@ describe('unlock screen (TPASS-161)', () => {
     expect(screen.queryByText('Bank')).toBeNull();
   });
 
-  it('unlocks with the master password only: no code, no Cognito call, no profile request', async () => {
+  it('unlocks with the master password only: no code, no Cognito call, settings refreshed only after', async () => {
     const user = await loginAndLock();
     await unlockWith(user, PASSWORD);
     expect(await screen.findByText('Bank')).toBeInTheDocument();
@@ -141,8 +141,11 @@ describe('unlock screen (TPASS-161)', () => {
     expect(m.signIn).not.toHaveBeenCalled();
     expect(m.confirm).not.toHaveBeenCalled();
     expect(m.prelogin).not.toHaveBeenCalled();
-    expect(m.getProfile).not.toHaveBeenCalled();
+    // TPASS-167: the profile is fetched again only to pick up settings saved on another device,
+    // after the key is unwrapped from the copy kept in memory.
     expect(m.deriveKeys).toHaveBeenCalledWith(PASSWORD, EMAIL, profile.kdf);
+    expect(m.getProfile).toHaveBeenCalledTimes(1);
+    expect(m.unwrapVaultKey.mock.invocationCallOrder[0]).toBeLessThan(m.getProfile.mock.invocationCallOrder[0]);
     expect(m.unwrapVaultKey).toHaveBeenCalledWith('wrapped', { password: PASSWORD });
     // Deriving and unwrapping happen before anything is fetched.
     expect(m.unwrapVaultKey.mock.invocationCallOrder[0]).toBeLessThan(m.listItems.mock.invocationCallOrder[0]);

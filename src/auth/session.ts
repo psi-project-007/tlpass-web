@@ -5,7 +5,8 @@
  */
 
 export const CHANNEL = 'tlpass';
-export type SessionMessage = { type: 'logout' } | { type: 'lock' };
+/** Messages on the tlpass channel: logout (TLP-006), lock (TLP-014), activity (TLP-015). */
+export type SessionMessage = { type: 'logout' } | { type: 'lock' } | { type: 'activity' };
 
 export interface EndSignInSteps {
   /** This sign-in's ID token, read before signOut clears it. */

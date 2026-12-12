@@ -1,0 +1,75 @@
+import { useState } from 'react';
+import type { Profile } from '../lib/api';
+import { AUTO_LOCK_CHOICES } from './idleLock';
+import { VaultLayout } from './Layout';
+
+type Settings = Profile['settings'];
+
+/**
+ * /settings (TLP-015): Security → auto-lock period. A change is saved at once through
+ * PUT /profile/settings and applies in this tab straight away.
+ */
+export function SettingsScreen({
+  email,
+  settings,
+  onSave,
+  onBack,
+  onLock,
+  onLogout,
+}: {
+  email: string;
+  settings: Settings;
+  onSave: (next: Settings) => Promise<void>;
+  onBack: () => void;
+  onLock: () => void;
+  onLogout: () => void;
+}) {
+  const [status, setStatus] = useState<{ kind: 'idle' | 'saving' | 'saved' | 'error'; text?: string }>({ kind: 'idle' });
+
+  const change = async (minutes: number) => {
+    setStatus({ kind: 'saving' });
+    try {
+      await onSave({ ...settings, autoLockMinutes: minutes });
+      setStatus({ kind: 'saved', text: 'Saved. Your other devices use it after their next unlock.' });
+    } catch {
+      setStatus({ kind: 'error', text: 'Could not save. Check your connection and try again.' });
+    }
+  };
+
+  return (
+    <VaultLayout
+      email={email}
+      onLock={onLock}
+      onLogout={onLogout}
+      tools={<button className="secondary" onClick={onBack}>Back to vault</button>}
+    >
+      <main className="settings">
+        <h1>Settings</h1>
+        <section className="panel" aria-labelledby="security-heading">
+          <h2 id="security-heading">Security</h2>
+          <label className="field">
+            <span className="field-label">Lock after inactivity</span>
+            <select
+              name="autoLockMinutes"
+              value={settings.autoLockMinutes}
+              disabled={status.kind === 'saving'}
+              onChange={(e) => void change(Number(e.target.value))}
+            >
+              {AUTO_LOCK_CHOICES.map((m) => (
+                <option key={m} value={m}>
+                  {m === 1 ? '1 minute' : `${m} minutes`}
+                </option>
+              ))}
+            </select>
+            <span className="field-hint">The vault locks when no TLPass tab has been used for this long. A warning shows 30 seconds before.</span>
+          </label>
+          {status.text && (
+            <p role="status" className={status.kind === 'error' ? 'error' : 'muted small'}>
+              {status.text}
+            </p>
+          )}
+        </section>
+      </main>
+    </VaultLayout>
+  );
+}
