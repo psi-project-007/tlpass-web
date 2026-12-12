@@ -56,9 +56,37 @@ export class CognitoAuth implements AuthClient {
   }
 }
 
+/** The fixed authenticator key of every offline account (20 bytes, like Cognito's). */
+export const OFFLINE_TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+
+function base32Decode(text: string): Uint8Array<ArrayBuffer> {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const c of text.replace(/=+$/, '')) bits += alphabet.indexOf(c).toString(2).padStart(5, '0');
+  const out = new Uint8Array(Math.floor(bits.length / 8));
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(bits.slice(i * 8, i * 8 + 8), 2);
+  return out;
+}
+
+/** RFC 6238 check (SHA-1, 30 s, 6 digits, one step of drift), so offline runs refuse wrong codes like Cognito. */
+export async function totpMatches(secret: string, code: string, now = Date.now()): Promise<boolean> {
+  if (!/^\d{6}$/.test(code)) return false;
+  const key = await crypto.subtle.importKey('raw', base32Decode(secret), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+  const step = Math.floor(now / 30_000);
+  for (const counter of [step - 1, step, step + 1]) {
+    const msg = new DataView(new ArrayBuffer(8));
+    msg.setUint32(4, counter);
+    const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, msg.buffer));
+    const offset = mac[mac.length - 1] & 15;
+    const value = (new DataView(mac.buffer).getUint32(offset) & 0x7fffffff) % 1_000_000;
+    if (value.toString().padStart(6, '0') === code) return true;
+  }
+  return false;
+}
+
 /**
- * A stand-in for Cognito when running against tlpass-api's cmd/local. It accepts any
- * 6-digit code and keeps accounts in memory. Never used in a deployed build.
+ * A stand-in for Cognito when running against tlpass-api's cmd/local. It checks real
+ * TOTP codes for a fixed key and keeps accounts in memory. Never used in a deployed build.
  */
 export class OfflineAuth implements AuthClient {
   private accounts = new Map<string, { authHash: string; mfa: boolean }>();
@@ -73,11 +101,11 @@ export class OfflineAuth implements AuthClient {
     const account = this.accounts.get(email);
     if (!account || account.authHash !== authHash) throw new AuthError('credentials');
     const submit = async (code: string) => {
-      if (!/^\d{6}$/.test(code)) throw new AuthError('code');
+      if (!(await totpMatches(OFFLINE_TOTP_SECRET, code))) throw new AuthError('code');
       account.mfa = true;
       this.current = email;
     };
-    return account.mfa ? { kind: 'mfa', submit } : { kind: 'mfaSetup', secret: 'JBSWY3DPEHPK3PXP', submit };
+    return account.mfa ? { kind: 'mfa', submit } : { kind: 'mfaSetup', secret: OFFLINE_TOTP_SECRET, submit };
   }
 
   async idToken() {

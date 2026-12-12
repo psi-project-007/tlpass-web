@@ -1,10 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
+import { readTotpKey, totpCode } from './helpers';
 
 // The whole demo path in one browser session: signup, MFA, recovery key, entries, lock, login.
 const email = `demo-${Date.now()}@example.test`;
 const master = 'Correct-Horse-Battery-42';
 
-async function signUp(page: Page): Promise<string[]> {
+async function signUp(page: Page): Promise<{ words: string[]; key: string }> {
   // The breach check gets an empty range, so the demo password counts as not breached.
   await page.route('https://api.pwnedpasswords.com/range/*', (route) => route.fulfill({ status: 200, body: '' }));
   await page.goto('/');
@@ -17,7 +18,8 @@ async function signUp(page: Page): Promise<string[]> {
   await page.getByRole('button', { name: 'Continue' }).click();
 
   await expect(page.getByRole('heading', { name: 'Set up two-step login' })).toBeVisible({ timeout: 30_000 });
-  await page.locator('input[name=code]').fill('123456');
+  const key = await readTotpKey(page);
+  await page.locator('input[name=code]').fill(totpCode(key));
   await page.getByRole('button', { name: 'Turn on two-step login' }).click();
 
   await expect(page.getByRole('heading', { name: 'Save your recovery key' })).toBeVisible({ timeout: 30_000 });
@@ -32,11 +34,11 @@ async function signUp(page: Page): Promise<string[]> {
   }
   await page.getByRole('button', { name: 'Open my vault' }).click();
   await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible();
-  return words;
+  return { words, key };
 }
 
 test('demo path', async ({ page }) => {
-  await signUp(page);
+  const { key } = await signUp(page);
 
   // Add an entry with a generated password.
   await page.getByRole('button', { name: '+ Add entry' }).click();
@@ -98,7 +100,8 @@ test('demo path', async ({ page }) => {
   await page.getByLabel('Email').fill(email);
   await page.locator('input[name=master]').fill(master);
   await page.getByRole('button', { name: 'Continue' }).click();
-  await page.locator('input[name=code]').fill('654321');
+  // The next time step, so Cognito does not refuse a code it has already seen.
+  await page.locator('input[name=code]').fill(totpCode(key, Date.now() + 30_000));
   await page.getByRole('button', { name: 'Log in' }).click();
   await expect(page.locator('.row')).toHaveCount(2, { timeout: 20_000 });
 });
