@@ -84,13 +84,24 @@ const PUBLIC: Partial<Record<string, Screen>> = {
   '/login': { name: 'login' },
 };
 
+/**
+ * TLP-016: a new page (reopened browser, reload, typed address) holds no keys, only the refresh
+ * token. Anything but /login and /signup first tries to sign in again from it, once per page.
+ */
+let resuming: Promise<string | null> | null = null;
+const resumeOnce = () => (resuming ??= auth.resume().catch(() => null));
+
 export function App() {
-  const [screen, setScreenState] = useState<Screen>(
-    // Any other URL needs a signed-in user, and a fresh page has none: it asks to log in.
-    () => PUBLIC[window.location.pathname] ?? { name: 'login' },
-  );
   const navigate = useNavigate();
   const location = useLocation();
+  const [{ startPath, resumable }] = useState(() => ({
+    startPath: location.pathname,
+    resumable: location.pathname !== '/login' && location.pathname !== '/signup',
+  }));
+  const [screen, setScreenState] = useState<Screen>(() =>
+    // Without a session, any URL that needs one asks to log in.
+    resumable ? { name: 'busy', label: 'Opening TLPass…' } : (PUBLIC[startPath] ?? { name: 'login' }),
+  );
 
   const setScreen = useCallback(
     (next: Screen, options?: { replace?: boolean }) => {
@@ -262,6 +273,32 @@ export function App() {
     if (announce) announceLogout();
     window.location.replace('/login');
   }, []);
+
+  // A valid refresh token opens the unlock screen (the vault stays locked: the keys were in the
+  // closed page's memory); without one, the page the URL names, or the login page.
+  // Runs once per page: navigate changes with every URL, so the effect must not act again.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (!resumable || resumed.current) return;
+    let current = true;
+    void (async () => {
+      const mail = await resumeOnce();
+      let sub = '';
+      if (mail) sub = await auth.userId().catch(() => '');
+      if (!current) return;
+      resumed.current = true;
+      if (mail && sub) {
+        userId.current = sub;
+        setEmail(mail);
+        setScreen({ name: 'locked' }, { replace: true });
+      } else {
+        setScreen(PUBLIC[startPath] ?? { name: 'login' }, { replace: true });
+      }
+    })();
+    return () => {
+      current = false;
+    };
+  }, [setScreen, resumable, startPath]);
 
   // Another tab logged out: this one ends its own sign-in too, without announcing it again.
   useEffect(() => onLogoutElsewhere(() => void logout(false)), [logout]);

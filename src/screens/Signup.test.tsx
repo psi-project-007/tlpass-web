@@ -11,7 +11,7 @@ vi.mock('../lib/auth', () => {
       super(code);
     }
   }
-  return { AuthError, auth: { signUp, signIn: vi.fn(), signOut: vi.fn(async () => undefined) } };
+  return { AuthError, auth: { resume: vi.fn(async () => null), signUp, signIn: vi.fn(), signOut: vi.fn(async () => undefined) } };
 });
 vi.mock('../lib/keys', () => ({
   deriveKeys: vi.fn(async () => ({ authHash: 'A'.repeat(43), wrappingKey: {} })),

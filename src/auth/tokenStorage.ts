@@ -6,6 +6,8 @@ export interface PersistentStore {
   set(key: string, value: string): Promise<void>;
   delete(key: string): Promise<void>;
   clear(): Promise<void>;
+  /** Every stored key, to find the refresh token when a new page starts (TLP-016). */
+  keys(): Promise<string[]>;
 }
 
 /** Amplify names the refresh token `CognitoIdentityServiceProvider.<client>.<user>.refreshToken`. */
@@ -86,6 +88,11 @@ export class IndexedDbStore implements PersistentStore {
 
   async clear(): Promise<void> {
     await request((await this.store('readwrite')).clear());
+  }
+
+  async keys(): Promise<string[]> {
+    const keys = await request((await this.store('readonly')).getAllKeys());
+    return keys.filter((k): k is string => typeof k === 'string');
   }
 }
 
