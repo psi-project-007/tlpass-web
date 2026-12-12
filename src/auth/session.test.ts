@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHANNEL, announceLogout, endSignIn, onLogoutElsewhere } from './session';
+import { CHANNEL, announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './session';
 
 function steps(fail: Partial<Record<'idToken' | 'signOut' | 'endSession' | 'clearStoredTokens', boolean>> = {}) {
   const order: string[] = [];
@@ -65,6 +65,19 @@ describe('logout across tabs', () => {
     stops.push(() => raw.close());
     raw.postMessage({ type: 'something-else' });
     await new Promise((r) => setTimeout(r, 50));
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('posts { type: lock } when a tab locks (TPASS-164), which is not a logout', async () => {
+    const heard = vi.fn();
+    stops.push(onLogoutElsewhere(heard));
+    const raw = new BroadcastChannel(CHANNEL);
+    const messages: unknown[] = [];
+    raw.onmessage = (e) => messages.push(e.data);
+    stops.push(() => raw.close());
+
+    announceLock();
+    await vi.waitFor(() => expect(messages).toEqual([{ type: 'lock' }]));
     expect(heard).not.toHaveBeenCalled();
   });
 });

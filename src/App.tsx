@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
 import { ApiError, api } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
-import { announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
+import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
 import { PRIORITY, decryptItem, encryptData, type Entry, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
@@ -90,11 +90,11 @@ export function App() {
   const location = useLocation();
 
   const setScreen = useCallback(
-    (next: Screen) => {
+    (next: Screen, options?: { replace?: boolean }) => {
       setScreenState(next);
       if (next.name === 'busy') return;
       const search = next.name === 'verifyEmail' ? `?email=${encodeURIComponent(next.email)}` : '';
-      navigate(PATHS[next.name] + search);
+      navigate(PATHS[next.name] + search, options);
     },
     [navigate],
   );
@@ -219,9 +219,16 @@ export function App() {
     toStep(step, 'login');
   };
 
+  /**
+   * Lock (TLP-014): drop the Vault Key, any wrapping key and every decrypted entry, unmount the
+   * vault views, and show /unlock in place of /vault. The session stays, so unlock needs only
+   * the master password. Other tabs hear about it on the tlpass channel.
+   */
   const lock = useCallback(() => {
+    wrappingKey.current = null;
     vaultStore.lock();
-    setScreen({ name: 'locked' });
+    setScreen({ name: 'locked' }, { replace: true });
+    announceLock();
   }, [setScreen]);
 
   /**
