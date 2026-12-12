@@ -52,7 +52,20 @@ async function request<T>(method: string, path: string, body?: unknown, signedIn
   return json as T;
 }
 
+/** One sign-in as the sessions list shows it (TLP-009). */
+export interface Session {
+  id: string;
+  device: string;
+  browser: string;
+  location: string;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+}
+
 export const api = {
+  /** Records this sign-in. Every other route refuses a token whose session is not recorded. */
+  startSession: () => request<Session>('POST', '/sessions'),
   prelogin: (email: string) =>
     request<{ kdf: KdfSettings }>('GET', `/prelogin?email=${encodeURIComponent(email)}`, undefined, false),
   getProfile: () => request<Profile>('GET', '/profile'),

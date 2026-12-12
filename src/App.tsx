@@ -113,6 +113,7 @@ export function App() {
   const afterSignIn = useCallback(async () => {
     const wk = wrappingKey.current!;
     userId.current = await auth.userId();
+    await api.startSession();
     try {
       profile.current = await api.getProfile();
     } catch (err) {
