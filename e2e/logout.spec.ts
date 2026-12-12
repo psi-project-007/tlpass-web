@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { freshEmail, heapSnapshot, master, signUpToVault, stubBreachCheck, totpCode } from './helpers';
+import { freshEmail, heapSnapshot, logIn, master, signUpToVault, stubBreachCheck } from './helpers';
 
 // TLP-006 logout (TPASS-144). Runs against the offline build in CI and against dev with
 // TLPASS_E2E_URL. The refresh token check needs real Cognito, so it runs on dev only.
@@ -68,14 +68,6 @@ async function storedRefreshToken(page: Page): Promise<{ token: string; clientId
   );
 }
 
-async function logIn(page: Page, email: string, key: string, at = Date.now() + 30_000) {
-  await page.goto('/login');
-  await page.getByLabel('Email').fill(email);
-  await page.locator('input[name=master]').fill(master);
-  await page.getByRole('button', { name: 'Continue' }).click();
-  await page.locator('input[name=code]').fill(totpCode(key, at));
-  await page.getByRole('button', { name: 'Log in' }).click();
-}
 
 test('logout leaves no keys, vault data or tokens, and Back shows the login page', async ({ page, request }) => {
   await stubBreachCheck(page);
