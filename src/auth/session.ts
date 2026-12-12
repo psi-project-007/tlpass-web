@@ -5,7 +5,7 @@
  */
 
 export const CHANNEL = 'tlpass';
-export type SessionMessage = { type: 'logout' };
+export type SessionMessage = { type: 'logout' } | { type: 'lock' };
 
 export interface EndSignInSteps {
   /** This sign-in's ID token, read before signOut clears it. */
@@ -34,6 +34,14 @@ export function announceLogout(): void {
   if (typeof BroadcastChannel === 'undefined') return;
   const channel = new BroadcastChannel(CHANNEL);
   channel.postMessage({ type: 'logout' } satisfies SessionMessage);
+  channel.close();
+}
+
+/** Tells every other TLPass tab that this one locked (TLP-014). TLP-019 decides what they do. */
+export function announceLock(): void {
+  if (typeof BroadcastChannel === 'undefined') return;
+  const channel = new BroadcastChannel(CHANNEL);
+  channel.postMessage({ type: 'lock' } satisfies SessionMessage);
   channel.close();
 }
 
