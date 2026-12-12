@@ -1,12 +1,7 @@
-import {
-  AuthenticationDetails,
-  CognitoUser,
-  CognitoUserAttribute,
-  CognitoUserPool,
-  type CognitoUserSession,
-  type ICognitoStorage,
-} from 'amazon-cognito-identity-js';
+import { AuthClient as CognitoClient, AuthError } from '../auth/client';
 import { config } from '../config';
+
+export { AuthError };
 
 /** What Cognito needs next after the Auth Hash is accepted. */
 export type SignInStep =
@@ -24,132 +19,40 @@ export interface AuthClient {
   signOut(): Promise<void>;
 }
 
-export class AuthError extends Error {
-  constructor(public readonly code: 'credentials' | 'code' | 'exists' | 'expired' | 'other', message?: string) {
-    super(message ?? code);
-  }
-}
-
-/**
- * Tokens live in memory only, so closing the tab ends the session and nothing readable
- * stays in browser storage (TLP-016).
- */
-class MemoryStorage implements ICognitoStorage {
-  private data = new Map<string, string>();
-  setItem(key: string, value: string) { this.data.set(key, value); }
-  getItem(key: string) { return this.data.get(key) ?? null; }
-  removeItem(key: string) { this.data.delete(key); }
-  clear() { this.data.clear(); }
-}
-
-type CognitoErr = { code?: string; name?: string; message?: string };
-
-function mapError(err: unknown): AuthError {
-  const e = (err ?? {}) as CognitoErr;
-  switch (e.code ?? e.name) {
-    case 'NotAuthorizedException':
-    case 'UserNotFoundException':
-      return new AuthError('credentials');
-    case 'CodeMismatchException':
-    case 'EnableSoftwareTokenMFAException':
-      return new AuthError('code');
-    case 'UsernameExistsException':
-      return new AuthError('exists');
-    case 'ExpiredCodeException':
-      return new AuthError('expired');
-    default:
-      return new AuthError('other', e.message);
-  }
-}
-
+/** The screens' view of src/auth/client.ts (Amplify v6, SRP). */
 export class CognitoAuth implements AuthClient {
-  private storage = new MemoryStorage();
-  private pool = new CognitoUserPool({
-    UserPoolId: config.userPoolId,
-    ClientId: config.userPoolClientId,
-    Storage: this.storage,
-  });
-  private user: CognitoUser | null = null;
-  private session: CognitoUserSession | null = null;
+  private client = new CognitoClient(config.userPoolId, config.userPoolClientId);
 
-  signUp(email: string, authHash: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this.pool.signUp(email, authHash, [new CognitoUserAttribute({ Name: 'email', Value: email })], [], (err) =>
-        err ? reject(mapError(err)) : resolve(),
-      );
-    });
+  signUp(email: string, authHash: string) {
+    return this.client.signUp(email, authHash);
   }
 
-  signIn(email: string, authHash: string): Promise<SignInStep> {
-    const user = new CognitoUser({ Username: email, Pool: this.pool, Storage: this.storage });
-    this.user = user;
-    const done = (session: CognitoUserSession) => {
-      this.session = session;
+  async signIn(email: string, authHash: string): Promise<SignInStep> {
+    const next = await this.client.signIn(email, authHash);
+    const finish = (confirm: (code: string) => Promise<{ step: string }>) => async (code: string) => {
+      const after = await confirm(code);
+      if (after.step !== 'done') throw new AuthError('other', 'Sign-in did not finish');
     };
-
-    return new Promise((resolve, reject) => {
-      user.authenticateUser(new AuthenticationDetails({ Username: email, Password: authHash }), {
-        onSuccess: () => reject(new AuthError('other', 'MFA is required but Cognito did not ask for it')),
-        onFailure: (err) => reject(mapError(err)),
-        totpRequired: () =>
-          resolve({
-            kind: 'mfa',
-            submit: (code) =>
-              new Promise((ok, fail) =>
-                user.sendMFACode(
-                  code,
-                  { onSuccess: (s) => { done(s); ok(); }, onFailure: (err) => fail(mapError(err)) },
-                  'SOFTWARE_TOKEN_MFA',
-                ),
-              ),
-          }),
-        mfaSetup: () =>
-          user.associateSoftwareToken({
-            associateSecretCode: (secret) =>
-              resolve({
-                kind: 'mfaSetup',
-                secret,
-                submit: (code) =>
-                  new Promise((ok, fail) =>
-                    user.verifySoftwareToken(code, 'TLPass', {
-                      onSuccess: (s) => { done(s); ok(); },
-                      onFailure: (err) => fail(mapError(err)),
-                    }),
-                  ),
-              }),
-            onFailure: (err) => reject(mapError(err)),
-          }),
-      });
-    });
-  }
-
-  async idToken(): Promise<string> {
-    const user = this.user;
-    if (!user || !this.session) throw new AuthError('expired');
-    if (this.session.isValid()) return this.session.getIdToken().getJwtToken();
-    const refreshed = await new Promise<CognitoUserSession>((ok, fail) =>
-      user.refreshSession(this.session!.getRefreshToken(), (err: unknown, s: CognitoUserSession) =>
-        err ? fail(new AuthError('expired')) : ok(s),
-      ),
-    );
-    this.session = refreshed;
-    return refreshed.getIdToken().getJwtToken();
-  }
-
-  async userId(): Promise<string> {
-    await this.idToken();
-    return this.session!.getIdToken().payload.sub as string;
-  }
-
-  async signOut(): Promise<void> {
-    const user = this.user;
-    this.user = null;
-    this.session = null;
-    if (user) {
-      // Revokes the refresh token; a failure still leaves this browser signed out.
-      await new Promise<void>((ok) => user.signOut(() => ok()));
+    switch (next.step) {
+      case 'totpSetup':
+        return { kind: 'mfaSetup', secret: this.client.setUpTotp().secret, submit: finish((c) => this.client.verifyTotpSetup(c)) };
+      case 'totpCode':
+        return { kind: 'mfa', submit: finish((c) => this.client.confirmTotp(c)) };
+      default:
+        throw new AuthError('other', 'MFA is required but Cognito did not ask for it');
     }
-    this.storage.clear();
+  }
+
+  idToken() {
+    return this.client.idToken();
+  }
+
+  userId() {
+    return this.client.userId();
+  }
+
+  signOut() {
+    return this.client.signOut();
   }
 }
 
