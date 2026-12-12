@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
-import { ApiError, api } from './lib/api';
+import { ApiError, api, type Profile } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
 import { PRIORITY, decryptItem, encryptData, type Entry, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
-import { useIdleLock } from './lib/useIdleLock';
 import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
+import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
+import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
 
 type Screen =
@@ -25,7 +26,8 @@ type Screen =
   | { name: 'recoveryShow'; words: string[] }
   | { name: 'recoveryConfirm'; words: string[] }
   | { name: 'locked' }
-  | { name: 'vault' };
+  | { name: 'vault' }
+  | { name: 'settings' };
 
 /**
  * The one login message (TLP-004): a wrong email, password or code, a throttled /prelogin or a
@@ -72,6 +74,7 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   recoveryConfirm: '/setup-recovery',
   locked: '/unlock',
   vault: '/vault',
+  settings: '/settings',
 };
 
 /** Screens that need no state, so they open straight from their URL. */
@@ -104,6 +107,12 @@ export function App() {
   const { entries } = useSyncExternalStore(vaultStore.subscribe, vaultStore.getSnapshot);
   const wrappingKey = useRef<CryptoKey | null>(null);
   const userId = useRef('');
+  // The account settings from the last GET /profile, kept in state so a change applies at once.
+  const [settings, setSettings] = useState<Profile['settings'] | null>(null);
+  const applyProfile = useCallback((p: Profile) => {
+    vaultStore.setProfile(p);
+    setSettings(p.settings);
+  }, []);
 
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
@@ -131,17 +140,17 @@ export function App() {
       if (!(err instanceof ApiError && err.status === 404)) throw err;
       setScreen({ name: 'busy', label: 'Creating your vault…' });
       const vault = await createVault(wk);
-      vaultStore.setProfile(await api.createProfile(vault.profile));
+      applyProfile(await api.createProfile(vault.profile));
       vaultStore.open(vault.vaultKey);
       wrappingKey.current = null;
       setScreen({ name: 'recoveryShow', words: vault.words });
       return;
     }
-    vaultStore.setProfile(profile);
+    applyProfile(profile);
     vaultStore.open(await unwrapVaultKey(profile.slots.master, wk));
     wrappingKey.current = null;
     await openVault();
-  }, [openVault]);
+  }, [openVault, applyProfile]);
 
   /**
    * Shows the code step. At login every failure gives LOGIN_FAILED: a wrong code keeps the
@@ -152,6 +161,7 @@ export function App() {
       const failLogin = async () => {
         wrappingKey.current = null;
         vaultStore.clear();
+        setSettings(null);
         await auth.signOut().catch(() => undefined);
         setScreen({ name: 'login', error: LOGIN_FAILED });
       };
@@ -238,6 +248,7 @@ export function App() {
    */
   const logout = useCallback(async (announce = true) => {
     vaultStore.clear();
+    setSettings(null);
     wrappingKey.current = null;
     userId.current = '';
     setEmail('');
@@ -276,6 +287,9 @@ export function App() {
       if (err instanceof WrongPasswordError) return false;
       throw err;
     }
+    // Settings changed on another device apply from this unlock on (TLP-015). The unlock itself
+    // used the profile in memory; a failed refresh keeps the settings this tab already has.
+    void api.getProfile().then(applyProfile, () => undefined);
     try {
       await openVault();
     } catch {
@@ -339,6 +353,7 @@ export function App() {
       }),
     reload: loadEntries,
     lock,
+    openSettings: () => setScreen({ name: 'settings' }),
     logout: () => void logout(),
   };
 
@@ -354,8 +369,30 @@ export function App() {
     else navigate(PATHS[current.name], { replace: true });
   }, [location.pathname, navigate]);
 
-  const autoLockMinutes = vaultStore.profile?.settings.autoLockMinutes ?? 5;
-  const warning = useIdleLock(screen.name === 'vault', autoLockMinutes, lock);
+  const unlocked = screen.name === 'vault' || screen.name === 'settings';
+  const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
+  const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
+
+  /** Saves through PUT /profile/settings, then uses the stored value in this tab at once. */
+  const saveSettings = async (next: Profile['settings']) => {
+    const stored = await api.updateSettings(next);
+    const p = vaultStore.profile;
+    if (p) applyProfile({ ...p, settings: stored });
+    else setSettings(stored);
+  };
+
+  const idleWarning = warning !== null && (
+    <div className="modal-backdrop" role="alertdialog" aria-label="Auto-lock warning">
+      <div className="modal small-modal">
+        <h2>Still there?</h2>
+        <p>Your vault locks in {warning} seconds because of inactivity.</p>
+        <div className="actions end">
+          <button className="secondary" onClick={lock}>Lock now</button>
+          <button className="primary" onClick={stay}>Stay unlocked</button>
+        </div>
+      </div>
+    </div>
+  );
 
   if (screen.name === 'busy') return <Busy label={screen.label} />;
 
@@ -391,18 +428,21 @@ export function App() {
       return (
         <>
           <Vault email={email} entries={entries} actions={actions} />
-          {warning !== null && (
-            <div className="modal-backdrop" role="alertdialog" aria-label="Auto-lock warning">
-              <div className="modal small-modal">
-                <h2>Still there?</h2>
-                <p>Your vault locks in {warning} seconds because of inactivity.</p>
-                <div className="actions end">
-                  <button className="secondary" onClick={lock}>Lock now</button>
-                  <button className="primary" onClick={() => window.dispatchEvent(new Event('keydown'))}>Stay unlocked</button>
-                </div>
-              </div>
-            </div>
-          )}
+          {idleWarning}
+        </>
+      );
+    case 'settings':
+      return (
+        <>
+          <SettingsScreen
+            email={email}
+            settings={settings ?? { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES, lockOnSleep: true }}
+            onSave={saveSettings}
+            onBack={() => setScreen({ name: 'vault' })}
+            onLock={lock}
+            onLogout={() => void logout()}
+          />
+          {idleWarning}
         </>
       );
   }

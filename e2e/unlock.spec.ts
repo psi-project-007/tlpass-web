@@ -98,9 +98,10 @@ test('the master password alone unlocks within 2 seconds, with no code and no Co
   await expect(page).toHaveURL(/\/vault$/);
   await expect(page.locator('input[name=code]')).toHaveCount(0);
   expect(ms).toBeLessThan(UNLOCK_BUDGET_MS);
-  // Only the entries are fetched afterwards. No Cognito request, no password or key in any request.
+  // Only the entries and the settings (TPASS-167) are fetched afterwards.
+  // No Cognito request, no password or key in any request.
   expect(sent.every((r) => !r.includes('cognito-idp'))).toBe(true);
-  expect(sent.map((r) => r.split('\n')[0].replace(/^(\S+) https?:\/\/[^/]+/, '$1 '))).toEqual(['GET /items']);
+  expect(sent.map((r) => r.split('\n')[0].replace(/^(\S+) https?:\/\/[^/]+/, '$1 ')).sort()).toEqual(['GET /items', 'GET /profile']);
   expect(sent.join('\n')).not.toContain(master);
 });
 

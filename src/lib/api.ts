@@ -75,6 +75,8 @@ export const api = {
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>
     request<Profile>('POST', '/profile', body),
   confirmRecovery: () => request<void>('POST', '/profile/recovery-confirmed'),
+  /** Auto-lock period and lock-on-sleep (TLP-015, TLP-017); other devices read them at their next unlock. */
+  updateSettings: (settings: Profile['settings']) => request<Profile['settings']>('PUT', '/profile/settings', settings),
 
   listItems: () => request<{ items: StoredItem[] }>('GET', '/items').then((r) => r.items),
   createItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt'>) =>
