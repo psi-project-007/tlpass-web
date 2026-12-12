@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import { isBreached } from '../auth/breachCheck';
+import { totpUri } from '../auth/client';
 import { checkRules } from '../auth/passwordRules';
 import { Card, ErrorText, Field, PasswordInput, RuleList, Spinner, StrengthMeter } from '../components/ui';
 
@@ -204,20 +205,37 @@ function CodeForm({ onSubmit, label }: { onSubmit: (code: string) => Promise<voi
   );
 }
 
+/** Splits the TOTP key into groups of 4 so it is easier to type. */
+export function groupKey(secret: string): string {
+  return (secret.match(/.{1,4}/g) ?? []).join(' ');
+}
+
 export function MfaSetup({ email, secret, onSubmit }: { email: string; secret: string; onSubmit: (code: string) => Promise<void> }) {
-  const [qr, setQr] = useState('');
-  const uri = `otpauth://totp/TLPass:${encodeURIComponent(email)}?secret=${secret}&issuer=TLPass`;
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [copied, setCopied] = useState('');
+  const uri = totpUri(email, secret);
   useEffect(() => {
-    QRCode.toDataURL(uri, { margin: 1, width: 200 }).then(setQr, () => setQr(''));
+    // Drawn in the browser: the key never goes to a QR service.
+    if (canvas.current) QRCode.toCanvas(canvas.current, uri, { margin: 1, width: 200 }).catch(() => undefined);
   }, [uri]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(secret);
+      setCopied('Key copied.');
+    } catch {
+      setCopied('The browser blocked the clipboard. Type the key instead.');
+    }
+  };
   return (
     <Card title="Set up two-step login" subtitle="Scan this code with an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Authy…), then enter the code it shows.">
       <div className="qr">
-        {qr ? <img src={qr} alt="QR code for your authenticator app" width={200} height={200} /> : <Spinner label="" />}
+        <canvas ref={canvas} width={200} height={200} role="img" aria-label="QR code for your authenticator app" />
       </div>
       <details className="secret">
         <summary>Can't scan? Enter this key instead</summary>
-        <code data-testid="totp-secret">{secret}</code>
+        <code data-testid="totp-secret" data-secret={secret}>{groupKey(secret)}</code>
+        <button type="button" className="secondary" onClick={() => void copy()}>Copy key</button>
+        {copied && <p className="muted small" role="status">{copied}</p>}
       </details>
       <CodeForm onSubmit={onSubmit} label="Turn on two-step login" />
     </Card>

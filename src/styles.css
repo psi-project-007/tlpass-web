@@ -98,9 +98,10 @@ input[type='range'] { padding: 0; border: none; box-shadow: none; accent-color: 
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .qr { display: flex; justify-content: center; margin: 18px 0 8px; min-height: 200px; align-items: center; }
-.qr img { border-radius: 12px; border: 1px solid var(--line); }
+.qr canvas { border-radius: 12px; border: 1px solid var(--line); }
 .secret { font-size: 0.85rem; color: var(--muted); margin-bottom: 8px; }
-.secret code { display: block; margin-top: 8px; padding: 10px; background: var(--bg); border-radius: 8px; word-break: break-all; color: var(--text); }
+.secret button { margin-top: 8px; }
+.secret code { display: block; letter-spacing: 0.08em; margin-top: 8px; padding: 10px; background: var(--bg); border-radius: 8px; word-break: normal; color: var(--text); }
 .code-input { font-size: 1.5rem; letter-spacing: 0.4em; text-align: center; font-family: ui-monospace, Menlo, monospace; }
 
 .words { list-style: none; padding: 0; margin: 20px 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
