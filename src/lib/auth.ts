@@ -17,6 +17,8 @@ export interface AuthClient {
   /** The Cognito user id (sub), which binds each entry to its owner. */
   userId(): Promise<string>;
   signOut(): Promise<void>;
+  /** TLP-016: on a new page, signs in again from the stored refresh token. Returns the email, or null. */
+  resume(): Promise<string | null>;
 }
 
 /** The screens' view of src/auth/client.ts (Amplify v6, SRP). */
@@ -53,6 +55,10 @@ export class CognitoAuth implements AuthClient {
 
   signOut() {
     return this.client.signOut();
+  }
+
+  resume() {
+    return this.client.resume();
   }
 }
 
@@ -136,6 +142,11 @@ export class OfflineAuth implements AuthClient {
 
   async signOut() {
     this.current = null;
+  }
+
+  /** The fake login keeps no token between pages, so a new page always asks to log in. */
+  async resume() {
+    return null;
   }
 }
 

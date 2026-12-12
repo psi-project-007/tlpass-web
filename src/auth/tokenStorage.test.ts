@@ -7,6 +7,7 @@ class MapStore implements PersistentStore {
   async set(k: string, v: string) { this.data.set(k, v); }
   async delete(k: string) { this.data.delete(k); }
   async clear() { this.data.clear(); }
+  async keys() { return [...this.data.keys()]; }
 }
 
 const prefix = 'CognitoIdentityServiceProvider.client123.user-sub';

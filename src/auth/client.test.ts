@@ -25,7 +25,7 @@ vi.mock('aws-amplify/auth', () => ({
 import { AuthClient, AuthError, totpUri } from './client';
 import { SplitTokenStorage, type PersistentStore } from './tokenStorage';
 
-const store: PersistentStore = { get: async () => null, set: async () => {}, delete: async () => {}, clear: async () => {} };
+const store: PersistentStore = { get: async () => null, set: async () => {}, delete: async () => {}, clear: async () => {}, keys: async () => [] };
 const email = 'user@example.test';
 const authHash = 'auth-hash-base64';
 
@@ -117,6 +117,91 @@ describe('AuthClient', () => {
   it('signs out even when the revoke call fails', async () => {
     amplify.signOut.mockRejectedValue(new Error('offline'));
     await expect(client.signOut()).resolves.toBeUndefined();
+  });
+});
+
+// TPASS-169 (TLP-016): a new page signs in again from the refresh token alone.
+describe('AuthClient.resume', () => {
+  const prefix = 'CognitoIdentityServiceProvider.client-id.user-sub';
+
+  class MapStore implements PersistentStore {
+    data = new Map<string, string>();
+    async get(k: string) { return this.data.get(k) ?? null; }
+    async set(k: string, v: string) { this.data.set(k, v); }
+    async delete(k: string) { this.data.delete(k); }
+    async clear() { this.data.clear(); }
+    async keys() { return [...this.data.keys()]; }
+  }
+
+  function setup(response: () => Promise<Response>) {
+    vi.clearAllMocks();
+    const persistent = new MapStore();
+    const fetchFn = vi.fn(response);
+    const client = new AuthClient('eu-central-1_pool', 'client-id', persistent, fetchFn as unknown as typeof fetch);
+    const storage = amplify.setKeyValueStorage.mock.calls[0][0] as SplitTokenStorage;
+    return { client, persistent, fetchFn, storage };
+  }
+
+  const ok = (result: object) => async () => new Response(JSON.stringify({ AuthenticationResult: result }), { status: 200 });
+
+  it('returns null without a stored refresh token and calls nothing', async () => {
+    const { client, fetchFn } = setup(ok({}));
+    await expect(client.resume()).resolves.toBeNull();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('exchanges the refresh token with Cognito and keeps the new tokens where Amplify reads them', async () => {
+    const { client, persistent, fetchFn, storage } = setup(ok({ AccessToken: 'access.jwt', IdToken: 'id.jwt' }));
+    await persistent.set(`${prefix}.refreshToken`, 'refresh-1');
+    amplify.fetchAuthSession.mockResolvedValue({ tokens: { idToken: { toString: () => 'id.jwt', payload: { sub: 'user-sub', email } } } });
+
+    await expect(client.resume()).resolves.toBe(email);
+
+    const [url, init] = fetchFn.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://cognito-idp.eu-central-1.amazonaws.com/');
+    expect((init.headers as Record<string, string>)['x-amz-target']).toBe('AWSCognitoIdentityProviderService.InitiateAuth');
+    expect(JSON.parse(init.body as string)).toEqual({
+      AuthFlow: 'REFRESH_TOKEN_AUTH',
+      ClientId: 'client-id',
+      AuthParameters: { REFRESH_TOKEN: 'refresh-1' },
+    });
+    expect(await storage.getItem('CognitoIdentityServiceProvider.client-id.LastAuthUser')).toBe('user-sub');
+    expect(await storage.getItem(`${prefix}.accessToken`)).toBe('access.jwt');
+    expect(await storage.getItem(`${prefix}.idToken`)).toBe('id.jwt');
+    // Only the refresh token is persisted; the new tokens stay in memory.
+    expect(await persistent.keys()).toEqual([`${prefix}.refreshToken`]);
+  });
+
+  it('stores a rotated refresh token', async () => {
+    const { client, persistent } = setup(ok({ AccessToken: 'a', IdToken: 'i', RefreshToken: 'refresh-2' }));
+    await persistent.set(`${prefix}.refreshToken`, 'refresh-1');
+    amplify.fetchAuthSession.mockResolvedValue({ tokens: { idToken: { toString: () => 'i', payload: { email } } } });
+    await client.resume();
+    expect(await persistent.get(`${prefix}.refreshToken`)).toBe('refresh-2');
+  });
+
+  it('deletes a refresh token that Cognito refuses (expired or revoked)', async () => {
+    const { client, persistent } = setup(async () => new Response(JSON.stringify({ __type: 'NotAuthorizedException' }), { status: 400 }));
+    await persistent.set(`${prefix}.refreshToken`, 'old');
+    await expect(client.resume()).resolves.toBeNull();
+    expect(await persistent.keys()).toEqual([]);
+  });
+
+  it('keeps the token when Cognito cannot be reached', async () => {
+    const { client, persistent } = setup(async () => {
+      throw new TypeError('offline');
+    });
+    await persistent.set(`${prefix}.refreshToken`, 'refresh-1');
+    await expect(client.resume()).resolves.toBeNull();
+    expect(await persistent.keys()).toEqual([`${prefix}.refreshToken`]);
+  });
+
+  it('drops a refresh token of another app client without sending it', async () => {
+    const { client, persistent, fetchFn } = setup(ok({}));
+    await persistent.set('CognitoIdentityServiceProvider.old-client.user-sub.refreshToken', 'x');
+    await expect(client.resume()).resolves.toBeNull();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(await persistent.keys()).toEqual([]);
   });
 });
 

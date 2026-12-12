@@ -8,7 +8,10 @@ import {
   type SignInOutput,
 } from 'aws-amplify/auth';
 import { cognitoUserPoolsTokenProvider } from 'aws-amplify/auth/cognito';
-import { IndexedDbStore, SplitTokenStorage, type PersistentStore } from './tokenStorage';
+import { IndexedDbStore, SplitTokenStorage, isRefreshTokenKey, type PersistentStore } from './tokenStorage';
+
+/** Amplify's prefix for every Cognito token key. */
+const KEY_PREFIX = 'CognitoIdentityServiceProvider';
 
 /** What Cognito asks for after SRP accepts the Auth Hash. MFA is always required in TLPass. */
 export type NextStep = { step: 'totpSetup' } | { step: 'totpCode' } | { step: 'done' };
@@ -76,10 +79,83 @@ function toNextStep(out: SignInOutput): NextStep {
  */
 export class AuthClient {
   private setup: TotpSetup | null = null;
+  private readonly storage: SplitTokenStorage;
 
-  constructor(userPoolId: string, userPoolClientId: string, store: PersistentStore = new IndexedDbStore()) {
+  constructor(
+    private readonly userPoolId: string,
+    private readonly userPoolClientId: string,
+    private readonly store: PersistentStore = new IndexedDbStore(),
+    private readonly fetchFn: typeof fetch = (...args) => fetch(...args),
+  ) {
     Amplify.configure({ Auth: { Cognito: { userPoolId, userPoolClientId } } });
-    cognitoUserPoolsTokenProvider.setKeyValueStorage(new SplitTokenStorage(store));
+    this.storage = new SplitTokenStorage(store);
+    cognitoUserPoolsTokenProvider.setKeyValueStorage(this.storage);
+  }
+
+  /**
+   * TLP-016: a new page has only the refresh token (IndexedDB). Exchanges it with Cognito
+   * (REFRESH_TOKEN_AUTH) for new ID and access tokens, which stay in memory, and returns the
+   * account's email. Amplify cannot do this itself because it needs the access token to find
+   * the session. Returns null when there is no token, Cognito refuses it (it is then deleted,
+   * for example after 7 days or a revoke) or Cognito cannot be reached.
+   */
+  async resume(): Promise<string | null> {
+    const prefix = `${KEY_PREFIX}.${this.userPoolClientId}.`;
+    let key: string | undefined;
+    let refreshToken: string | null = null;
+    try {
+      for (const k of (await this.store.keys()).filter(isRefreshTokenKey)) {
+        // A token for another app client (an older deployment) can never be used again.
+        if (k.startsWith(prefix)) key = k;
+        else await this.store.delete(k);
+      }
+      if (key) refreshToken = await this.store.get(key);
+    } catch {
+      return null;
+    }
+    if (!key || !refreshToken) return null;
+    const username = key.slice(prefix.length, -'.refreshToken'.length);
+    const region = this.userPoolId.split('_')[0];
+
+    let res: Response;
+    try {
+      res = await this.fetchFn(`https://cognito-idp.${region}.amazonaws.com/`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-amz-json-1.1',
+          'x-amz-target': 'AWSCognitoIdentityProviderService.InitiateAuth',
+        },
+        body: JSON.stringify({
+          AuthFlow: 'REFRESH_TOKEN_AUTH',
+          ClientId: this.userPoolClientId,
+          AuthParameters: { REFRESH_TOKEN: refreshToken },
+        }),
+      });
+    } catch {
+      return null;
+    }
+    if (!res.ok) {
+      if (res.status === 400) await this.store.delete(key).catch(() => undefined);
+      return null;
+    }
+    const result = ((await res.json()) as { AuthenticationResult?: { AccessToken?: string; IdToken?: string; RefreshToken?: string } })
+      .AuthenticationResult;
+    if (!result?.AccessToken || !result.IdToken) return null;
+
+    // The same keys Amplify writes at sign-in, so its session and later refreshes work as usual.
+    const base = `${prefix}${username}`;
+    await this.storage.setItem(`${prefix}LastAuthUser`, username);
+    await this.storage.setItem(`${base}.accessToken`, result.AccessToken);
+    await this.storage.setItem(`${base}.idToken`, result.IdToken);
+    await this.storage.setItem(`${base}.clockDrift`, '0');
+    if (result.RefreshToken) await this.storage.setItem(`${base}.refreshToken`, result.RefreshToken);
+    try {
+      const token = await this.session();
+      const email = token.payload.email;
+      return typeof email === 'string' ? email : null;
+    } catch {
+      return null;
+    }
   }
 
   async signUp(email: string, authHash: string): Promise<void> {

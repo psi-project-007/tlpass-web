@@ -28,7 +28,7 @@ vi.mock('../lib/auth', () => {
   }
   return {
     AuthError,
-    auth: { signUp: vi.fn(), signIn: m.signIn, signOut: m.signOut, idToken: m.idToken, userId: vi.fn(async () => 'user-1') },
+    auth: { resume: vi.fn(async () => null), signUp: vi.fn(), signIn: m.signIn, signOut: m.signOut, idToken: m.idToken, userId: vi.fn(async () => 'user-1') },
   };
 });
 vi.mock('../lib/api', () => {
