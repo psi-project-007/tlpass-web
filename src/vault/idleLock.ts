@@ -94,7 +94,11 @@ export function useIdleLock(enabled: boolean, minutes: number, onLock: () => voi
         setWarning(state.kind === 'warning' ? state.seconds : null);
       }
     };
-    const onActivity = () => idle.activity();
+    // Checked at once, so a key press or click hides the warning without waiting for the next tick.
+    const onActivity = () => {
+      idle.activity();
+      check();
+    };
     if (channel) {
       channel.onmessage = (event: MessageEvent<SessionMessage>) => {
         if (event.data?.type === 'activity') {
