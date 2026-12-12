@@ -63,3 +63,22 @@ export async function readTotpKey(page: Page): Promise<string> {
 export function totpCode(key: string, epochMs = Date.now()): string {
   return generateSync({ secret: key, epoch: Math.floor(epochMs / 1000) });
 }
+
+/** Signs up a fresh account, turns on two-step login and saves the recovery key, ending in the empty vault. */
+export async function signUpToVault(page: Page, email = freshEmail('vault')): Promise<{ email: string; key: string }> {
+  await signUpToMfaSetup(page, email);
+  const key = await readTotpKey(page);
+  await page.locator('input[name=code]').fill(totpCode(key));
+  await page.getByRole('button', { name: 'Turn on two-step login' }).click();
+  await expect(page.getByRole('heading', { name: 'Save your recovery key' })).toBeVisible({ timeout: 30_000 });
+  const words = await page.locator('[data-testid=recovery-words] .word').allTextContents();
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Continue' }).click();
+  for (const input of await page.locator('input[name^=word-]').all()) {
+    const n = Number((await input.getAttribute('name'))!.split('-')[1]);
+    await input.fill(words[n - 1]);
+  }
+  await page.getByRole('button', { name: 'Open my vault' }).click();
+  await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
+  return { email, key };
+}
