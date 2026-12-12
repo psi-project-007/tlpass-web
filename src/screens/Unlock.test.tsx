@@ -159,6 +159,18 @@ describe('unlock screen (TPASS-161)', () => {
     expect(screen.queryByText('Bank')).toBeNull();
   });
 
+  it('Ctrl+Shift+L locks from the vault, empties the store and shows /unlock (TPASS-164)', async () => {
+    const user = await loginAndLock();
+    await unlockWith(user, PASSWORD);
+    expect(await screen.findByText('Bank')).toBeInTheDocument();
+    await user.keyboard('{Control>}{Shift>}L{/Shift}{/Control}');
+    expect(await screen.findByRole('heading', { name: 'Vault locked' })).toBeInTheDocument();
+    expect(router.path).toBe('/unlock');
+    expect(vaultStore.key).toBeNull();
+    expect(vaultStore.getSnapshot()).toEqual({ locked: true, entries: [] });
+    expect(screen.queryByText('Bank')).toBeNull();
+  });
+
   it('sends a vault URL back to /unlock while locked', async () => {
     await loginAndLock();
     expect(router.path).toBe('/unlock');

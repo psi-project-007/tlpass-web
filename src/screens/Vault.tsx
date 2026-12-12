@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { CATEGORIES, emptyEntry, hostOf, matches, safeUrl, type Category, type Entry, type EntryData } from '../lib/entries';
 import { EntryForm } from '../components/EntryForm';
 import { Generator } from '../components/Generator';
-import { Logo } from '../components/ui';
+import { VaultLayout } from '../vault/Layout';
 
 const CLIPBOARD_CLEAR_MS = 30_000;
 
@@ -85,9 +85,11 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
     c === 'All' ? active.length : c === 'Trash' ? trashed.length : active.filter((e) => e.category === c).length;
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <Logo small />
+    <VaultLayout
+      email={email}
+      onLock={actions.lock}
+      onLogout={actions.logout}
+      search={
         <input
           className="search"
           type="search"
@@ -96,12 +98,9 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Search"
         />
-        <div className="topbar-actions">
-          <button className="secondary" onClick={() => setShowGenerator(!showGenerator)}>Generator</button>
-          <button className="secondary" onClick={actions.lock} title="Lock the vault">Lock</button>
-          <button className="ghost" onClick={actions.logout} title={email}>Log out</button>
-        </div>
-      </header>
+      }
+      tools={<button className="secondary" onClick={() => setShowGenerator(!showGenerator)}>Generator</button>}
+    >
 
       <div className="layout">
         <nav className="sidebar">
@@ -254,6 +253,6 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
       )}
 
       {toast && <div className="toast" role="status">{toast}</div>}
-    </div>
+    </VaultLayout>
   );
 }
