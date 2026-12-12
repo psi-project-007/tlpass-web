@@ -25,7 +25,13 @@ type Screen =
   | { name: 'locked' }
   | { name: 'vault' };
 
-/** Messages are deliberately general, so a failure never shows which part was wrong (TLP-004). */
+/**
+ * The one login message (TLP-004): a wrong email, password or code, a throttled /prelogin or a
+ * vault that will not open all look the same, so a failure never shows which part was wrong.
+ */
+export const LOGIN_FAILED = 'Email, password or code is incorrect.';
+
+/** Messages for signup and MFA setup, where the user already knows the email and password. */
 function authMessage(err: unknown): string {
   if (err instanceof AuthError) {
     switch (err.code) {
@@ -131,24 +137,38 @@ export function App() {
     await openVault();
   }, [openVault]);
 
+  /**
+   * Shows the code step. At login every failure gives LOGIN_FAILED: a wrong code keeps the
+   * code screen for a retry, anything else signs out and starts the login again.
+   */
   const toStep = useCallback(
-    (step: SignInStep) => {
+    (step: SignInStep, mode: 'signup' | 'login') => {
+      const failLogin = async () => {
+        wrappingKey.current = null;
+        vaultKey.current = null;
+        profile.current = null;
+        await auth.signOut().catch(() => undefined);
+        setScreen({ name: 'login', error: LOGIN_FAILED });
+      };
       const submit = async (code: string) => {
         try {
           await step.submit(code);
         } catch (err) {
-          throw new Error(authMessage(err));
+          if (mode === 'signup') throw new Error(authMessage(err));
+          if (err instanceof AuthError && err.code === 'code') throw new Error(LOGIN_FAILED);
+          return failLogin();
         }
         try {
           await afterSignIn();
         } catch {
+          if (mode === 'login') return failLogin();
           await auth.signOut().catch(() => undefined);
           setScreen({ name: 'login', error: 'Signed in, but the vault could not be opened. Check your connection and log in again.' });
         }
       };
       setScreen(step.kind === 'mfaSetup' ? { name: 'mfaSetup', secret: step.secret, submit } : { name: 'mfa', submit });
     },
-    [afterSignIn],
+    [afterSignIn, setScreen],
   );
 
   /**
@@ -170,7 +190,7 @@ export function App() {
           const step = await auth.signIn(mail, keys.authHash);
           wrappingKey.current = keys.wrappingKey;
           setEmail(mail);
-          toStep(step);
+          toStep(step, 'signup');
         } catch (err) {
           throw new Error(authMessage(err));
         }
@@ -178,17 +198,20 @@ export function App() {
     });
   };
 
+  /** Login (TLP-004): /prelogin, derive the keys here, then only the Auth Hash goes to Cognito. */
   const login = async (mail: string, password: string) => {
+    let step: SignInStep;
+    let keys: Awaited<ReturnType<typeof deriveKeys>>;
     try {
       const { kdf } = await api.prelogin(mail);
-      const keys = await deriveKeys(password, mail, kdf);
-      const step = await auth.signIn(mail, keys.authHash);
-      wrappingKey.current = keys.wrappingKey;
-      setEmail(mail);
-      toStep(step);
-    } catch (err) {
-      throw new Error(authMessage(err));
+      keys = await deriveKeys(password, mail, kdf);
+      step = await auth.signIn(mail, keys.authHash);
+    } catch {
+      throw new Error(LOGIN_FAILED);
     }
+    wrappingKey.current = keys.wrappingKey;
+    setEmail(mail);
+    toStep(step, 'login');
   };
 
   const lock = useCallback(() => {

@@ -144,6 +144,7 @@ export function LoginForm(props: {
     try {
       await props.onSubmit(email.trim(), password);
     } catch (err) {
+      setPassword('');
       setError(err instanceof Error ? err.message : 'Something went wrong. Try again.');
     } finally {
       setBusy(false);
