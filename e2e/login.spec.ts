@@ -2,8 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { freshEmail, master, recordRequests, signUpToVault, stubBreachCheck, totpCode } from './helpers';
 
 // TLP-004 login (TPASS-138). Runs against the offline build in CI and against dev with TLPASS_E2E_URL.
-// One account is signed up first, then the tests log in to it in the same page, moving only inside
-// the app: the offline build keeps its accounts in memory, so a reload would forget them.
+// One account is signed up first, then the tests log in to it in the same page.
 
 const LOGIN_FAILED = 'Email, password or code is incorrect.';
 let account: { email: string; key: string };
@@ -16,21 +15,18 @@ test.beforeAll(async ({ browser }) => {
   await stubBreachCheck(page);
   account = await signUpToVault(page, freshEmail('login'));
   await page.getByRole('button', { name: 'Log out' }).click();
+  await expect(page).toHaveURL(/\/login$/, { timeout: 30_000 });
 });
 
 test.afterAll(async () => {
   await page.close();
 });
 
-/** Opens the login form from the welcome, login or code screen. */
+/** Opens the login form from the login or code screen ("Use a different account" logs out). */
 async function toLoginForm() {
-  const form = page.getByRole('heading', { name: 'Log in', level: 1 });
-  if (await form.isVisible()) return;
   const different = page.getByRole('button', { name: 'Use a different account' });
   if (await different.isVisible()) await different.click();
-  await expect(page.getByRole('heading', { name: 'Your passwords, only yours' })).toBeVisible();
-  await page.getByRole('button', { name: 'Log in' }).click();
-  await expect(form).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Log in', level: 1 })).toBeVisible({ timeout: 30_000 });
 }
 
 async function submitPassword(page: Page, email: string, password: string) {

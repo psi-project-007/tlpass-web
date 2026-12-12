@@ -57,6 +57,9 @@ export class CognitoAuth implements AuthClient {
 }
 
 /** The fixed authenticator key of every offline account (20 bytes, like Cognito's). */
+/** Where the offline build keeps its test accounts (never in a deployed build). */
+export const OFFLINE_ACCOUNTS_KEY = 'tlpass-offline-accounts';
+
 export const OFFLINE_TOTP_SECRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
 
 function base32Decode(text: string): Uint8Array<ArrayBuffer> {
@@ -89,20 +92,31 @@ export async function totpMatches(secret: string, code: string, now = Date.now()
  * TOTP codes for a fixed key and keeps accounts in memory. Never used in a deployed build.
  */
 export class OfflineAuth implements AuthClient {
-  private accounts = new Map<string, { authHash: string; mfa: boolean }>();
   private current: string | null = null;
 
+  /**
+   * The test accounts live in localStorage, like Cognito's user list, so they outlive the page
+   * reload that logout does and are shared by every tab. Only the offline build has them.
+   */
+  private accounts(): Record<string, { authHash: string; mfa: boolean }> {
+    return JSON.parse(localStorage.getItem(OFFLINE_ACCOUNTS_KEY) ?? '{}');
+  }
+
+  private save(email: string, account: { authHash: string; mfa: boolean }) {
+    localStorage.setItem(OFFLINE_ACCOUNTS_KEY, JSON.stringify({ ...this.accounts(), [email]: account }));
+  }
+
   async signUp(email: string, authHash: string) {
-    if (this.accounts.has(email)) throw new AuthError('exists');
-    this.accounts.set(email, { authHash, mfa: false });
+    if (this.accounts()[email]) throw new AuthError('exists');
+    this.save(email, { authHash, mfa: false });
   }
 
   async signIn(email: string, authHash: string): Promise<SignInStep> {
-    const account = this.accounts.get(email);
+    const account = this.accounts()[email];
     if (!account || account.authHash !== authHash) throw new AuthError('credentials');
     const submit = async (code: string) => {
       if (!(await totpMatches(OFFLINE_TOTP_SECRET, code))) throw new AuthError('code');
-      account.mfa = true;
+      this.save(email, { ...account, mfa: true });
       this.current = email;
     };
     return account.mfa ? { kind: 'mfa', submit } : { kind: 'mfaSetup', secret: OFFLINE_TOTP_SECRET, submit };
