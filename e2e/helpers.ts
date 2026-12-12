@@ -94,3 +94,13 @@ export async function heapSnapshot(page: Page): Promise<string> {
   await cdp.detach();
   return chunks.join('');
 }
+
+/** Logs in on the login page with the master password and a code for a later 30-second step (a code is used only once). */
+export async function logIn(page: Page, email: string, key: string, at = Date.now() + 30_000) {
+  await page.goto('/login');
+  await page.getByLabel('Email').fill(email);
+  await page.locator('input[name=master]').fill(master);
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await page.locator('input[name=code]').fill(totpCode(key, at));
+  await page.getByRole('button', { name: 'Log in' }).click();
+}
