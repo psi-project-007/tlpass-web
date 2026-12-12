@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { freshEmail, master, signUpToVault, stubBreachCheck, totpCode } from './helpers';
+import { freshEmail, heapSnapshot, master, signUpToVault, stubBreachCheck, totpCode } from './helpers';
 
 // TLP-006 logout (TPASS-144). Runs against the offline build in CI and against dev with
 // TLPASS_E2E_URL. The refresh token check needs real Cognito, so it runs on dev only.
@@ -66,18 +66,6 @@ async function storedRefreshToken(page: Page): Promise<{ token: string; clientId
         req.onerror = () => reject(req.error);
       }),
   );
-}
-
-/** A JS heap snapshot of the page, as text, to look for decrypted values. */
-async function heapSnapshot(page: Page): Promise<string> {
-  const cdp = await page.context().newCDPSession(page);
-  const chunks: string[] = [];
-  cdp.on('HeapProfiler.addHeapSnapshotChunk', ({ chunk }) => chunks.push(chunk));
-  await cdp.send('HeapProfiler.enable');
-  await cdp.send('HeapProfiler.collectGarbage');
-  await cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false });
-  await cdp.detach();
-  return chunks.join('');
 }
 
 async function logIn(page: Page, email: string, key: string, at = Date.now() + 30_000) {
