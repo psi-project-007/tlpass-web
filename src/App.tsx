@@ -4,6 +4,8 @@ import { useLocation, useNavigate } from 'react-router';
 import { DecryptError, unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
 import { ApiError, api, type Profile } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
+import { announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
+import { clearStoredTokens } from './auth/tokenStorage';
 import { PRIORITY, decryptItem, encryptData, type Entry, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { useIdleLock } from './lib/useIdleLock';
@@ -80,7 +82,10 @@ const PUBLIC: Partial<Record<string, Screen>> = {
 };
 
 export function App() {
-  const [screen, setScreenState] = useState<Screen>(() => PUBLIC[window.location.pathname] ?? { name: 'welcome' });
+  const [screen, setScreenState] = useState<Screen>(
+    // Any other URL needs a signed-in user, and a fresh page has none: it asks to log in.
+    () => PUBLIC[window.location.pathname] ?? { name: 'login' },
+  );
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -220,15 +225,39 @@ export function App() {
     setScreen({ name: 'locked' });
   }, []);
 
-  const logout = useCallback(async () => {
+  /**
+   * Logout (TLP-006): drop the keys and entries, end the sign-in (RevokeToken, DELETE
+   * /sessions/current, stored token), tell the other tabs, then load /login in place of this
+   * page, so no vault page is left in history and nothing decrypted survives in memory.
+   */
+  const logout = useCallback(async (announce = true) => {
     vaultKey.current = null;
     wrappingKey.current = null;
     profile.current = null;
     userId.current = '';
     setEntries([]);
     setEmail('');
-    await auth.signOut().catch(() => undefined);
-    setScreen({ name: 'welcome' });
+    setScreenState({ name: 'busy', label: 'Logging out…' });
+    await endSignIn({
+      idToken: () => auth.idToken(),
+      signOut: () => auth.signOut(),
+      endSession: (token) => api.endSession(token),
+      clearStoredTokens,
+    });
+    if (announce) announceLogout();
+    window.location.replace('/login');
+  }, []);
+
+  // Another tab logged out: this one ends its own sign-in too, without announcing it again.
+  useEffect(() => onLogoutElsewhere(() => void logout(false)), [logout]);
+
+  // A page restored from the back-forward cache could still hold the vault: load it afresh.
+  useEffect(() => {
+    const reload = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener('pageshow', reload);
+    return () => window.removeEventListener('pageshow', reload);
   }, []);
 
   /** Unlock inside the session: master password only, no MFA (TLP-013). */

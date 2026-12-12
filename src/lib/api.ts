@@ -31,11 +31,12 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown, signedIn = true): Promise<T> {
+/** signedIn: send the current ID token, or the given one (logout reads it before signOut clears it). */
+async function request<T>(method: string, path: string, body?: unknown, signedIn: boolean | string = true): Promise<T> {
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (signedIn) {
-    const token = await auth.idToken();
+    const token = typeof signedIn === 'string' ? signedIn : await auth.idToken();
     if (config.offline) headers['x-local-user'] = token.replace(/^offline:/, '');
     else headers.authorization = `Bearer ${token}`;
   }
@@ -66,6 +67,8 @@ export interface Session {
 export const api = {
   /** Records this sign-in. Every other route refuses a token whose session is not recorded. */
   startSession: () => request<Session>('POST', '/sessions'),
+  /** Logout: deletes this sign-in's session record, so its tokens are refused from now on. */
+  endSession: (idToken: string) => request<void>('DELETE', '/sessions/current', undefined, idToken),
   prelogin: (email: string) =>
     request<{ kdf: KdfSettings }>('GET', `/prelogin?email=${encodeURIComponent(email)}`, undefined, false),
   getProfile: () => request<Profile>('GET', '/profile'),

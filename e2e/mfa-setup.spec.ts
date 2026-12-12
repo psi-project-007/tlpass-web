@@ -65,8 +65,8 @@ test('the vault redirects back to setup until it is finished', async ({ page }) 
   await expect(page.getByRole('heading', { name: 'Set up two-step login' })).toBeVisible();
   expect(await readTotpKey(page)).toBe(key);
 
-  // Loading /vault from scratch has no signed-in user, so it lands on the welcome screen.
+  // Loading /vault from scratch has no signed-in user, so it asks to log in.
   await page.goto('/vault');
-  await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole('button', { name: 'Create an account' })).toBeVisible();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.getByRole('heading', { name: 'Log in', level: 1 })).toBeVisible();
 });

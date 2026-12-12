@@ -88,3 +88,8 @@ export class IndexedDbStore implements PersistentStore {
     await request((await this.store('readwrite')).clear());
   }
 }
+
+/** Deletes every stored token, whatever Amplify left behind (logout, TLP-006). */
+export function clearStoredTokens(): Promise<void> {
+  return new IndexedDbStore().clear();
+}

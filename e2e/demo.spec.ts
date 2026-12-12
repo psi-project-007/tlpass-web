@@ -95,8 +95,9 @@ test('demo path', async ({ page }) => {
   await expect(page.locator('.row')).toHaveCount(2, { timeout: 20_000 });
 
   // Log out and log back in with MFA.
+  // Logout loads the login page in place of the vault.
   await page.getByRole('button', { name: 'Log out' }).click();
-  await page.getByRole('button', { name: 'Log in' }).click();
+  await expect(page).toHaveURL(/\/login$/, { timeout: 30_000 });
   await page.getByLabel('Email').fill(email);
   await page.locator('input[name=master]').fill(master);
   await page.getByRole('button', { name: 'Continue' }).click();
