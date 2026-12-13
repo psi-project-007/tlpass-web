@@ -15,11 +15,12 @@ export function EntryForm(props: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const set = <K extends keyof EntryData>(key: K, value: EntryData[K]) => setData({ ...data, [key]: value });
+  // Name and password are required (TLP-022): Save stays off until both are filled.
+  const complete = data.name.trim() !== '' && data.password !== '';
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!data.name.trim()) return setError('Give the entry a name.');
-    if (!data.password) return setError('Add a password or generate one.');
+    if (!complete) return;
     setBusy(true);
     setError('');
     try {
@@ -61,10 +62,11 @@ export function EntryForm(props: {
         <Field label="Notes">
           <textarea value={data.notes} rows={3} name="notes" onChange={(e) => set('notes', e.target.value)} />
         </Field>
+        {!complete && <p className="muted small">Name and password are required.</p>}
         <ErrorText>{error}</ErrorText>
         <div className="actions end">
           <button type="button" className="secondary" onClick={props.onCancel}>Cancel</button>
-          <button className="primary" disabled={busy}>{busy ? <Spinner label="Encrypting…" /> : 'Save'}</button>
+          <button className="primary" disabled={busy || !complete}>{busy ? <Spinner label="Encrypting…" /> : 'Save'}</button>
         </div>
       </form>
     </div>
