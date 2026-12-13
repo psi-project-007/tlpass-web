@@ -38,6 +38,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 .ghost { background: transparent; color: var(--muted); }
 .danger { color: var(--danger); }
 .secondary.danger { background: #fdecef; }
+.primary.danger { background: var(--danger); color: #fff; }
 .link { background: none; padding: 0; color: var(--brand); font-weight: 600; }
 .block { width: 100%; }
 .btn-sm { padding: 6px 12px; font-size: 0.85rem; border-radius: 8px; text-decoration: none; font-weight: 600; display: inline-block; }

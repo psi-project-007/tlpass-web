@@ -77,6 +77,7 @@ test('demo path', async ({ page }) => {
 
   // Trash and restore.
   await page.getByRole('button', { name: 'Move to Trash' }).click();
+  await page.getByRole('alertdialog', { name: 'Move to Trash?' }).getByRole('button', { name: 'Move to Trash' }).click();
   await page.getByRole('button', { name: /^Trash/ }).click();
   await page.locator('.row', { hasText: 'Gmail' }).click();
   await page.getByRole('button', { name: 'Restore' }).click();

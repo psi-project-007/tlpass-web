@@ -45,3 +45,9 @@ export function splitTrash(entries: Entry[], now = new Date()): { active: Entry[
   }
   return { active, trash };
 }
+
+/** Whole days until a Trash entry is deleted for good, rounded up (TLP-029). */
+export function daysLeft(purgeAt: string | undefined, now = new Date()): number {
+  if (!purgeAt) return 0;
+  return Math.max(0, Math.ceil((Date.parse(purgeAt) - now.getTime()) / 86_400_000));
+}

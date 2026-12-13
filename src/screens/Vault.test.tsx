@@ -189,3 +189,47 @@ describe('edit conflicts', () => {
     expect(screen.getByRole('status').textContent).toMatch(/changed on another device/);
   });
 });
+
+describe('Trash', () => {
+  const confirmIn = (title: string) => screen.getByRole('alertdialog', { name: title });
+
+  it('asks before moving to Trash, and Cancel does nothing', async () => {
+    const acts = actions();
+    acts.trash = vi.fn().mockResolvedValue(undefined);
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }));
+    fireEvent.click(within(confirmIn('Move to Trash?')).getByRole('button', { name: 'Cancel' }));
+    expect(acts.trash).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }));
+    fireEvent.click(within(confirmIn('Move to Trash?')).getByRole('button', { name: 'Move to Trash' }));
+    await vi.waitFor(() => expect(acts.trash).toHaveBeenCalledWith(ENTRIES[0]));
+  });
+
+  it('asks before deleting for good and before emptying Trash, and shows days left', async () => {
+    const acts = actions();
+    acts.remove = vi.fn().mockResolvedValue(undefined);
+    acts.emptyTrash = vi.fn().mockResolvedValue(undefined);
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+    expect(rows()[0].textContent).toMatch(/Archived\d+ days left/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Empty Trash' }));
+    expect(acts.emptyTrash).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmIn('Empty Trash?')).getByRole('button', { name: 'Empty Trash' }));
+    await vi.waitFor(() => expect(acts.emptyTrash).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByText('Archived', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete for good' }));
+    expect(acts.remove).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmIn('Delete for good?')).getByRole('button', { name: 'Delete for good' }));
+    await vi.waitFor(() => expect(acts.remove).toHaveBeenCalledWith(ENTRIES[2]));
+  });
+
+  it('hides a Trash entry past purgeAt', () => {
+    const expired = { ...ENTRIES[2], id: 'expired', name: 'Expired', purgeAt: '2026-01-01T00:00:00Z' };
+    render(<Vault email="demo@example.test" entries={[...ENTRIES, expired]} actions={actions()} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+    expect(rows().map((r) => r.querySelector('.row-title')!.textContent)).toEqual(['Archived']);
+  });
+});
