@@ -1,6 +1,17 @@
 import { ApiError, type StoredItem } from '../lib/api';
 import { decryptItem, nowStamp, toRecord, type Entry } from '../lib/entries';
 
+/**
+ * A save met a newer version from another device (TLP-028 without the merge screen, DEC-024):
+ * the latest copies are loaded and the user makes the change again on top of them.
+ */
+export class ConflictError extends Error {
+  constructor() {
+    super('This entry was changed on another device. The latest version is loaded; make your change again.');
+    this.name = 'ConflictError';
+  }
+}
+
 export interface SaveDeps {
   vaultKey: CryptoKey;
   userId: string;
@@ -60,3 +71,10 @@ export function editBase(base: Entry, latest: Entry | undefined): { version: num
     ? { version: latest.version, lastUsedAt: later(base.lastUsedAt, latest.lastUsedAt) }
     : { version: base.version, lastUsedAt: base.lastUsedAt };
 }
+
+/**
+ * The lastChangedAt an edit is saved with (TLP-028): kept when the password is the same,
+ * undefined (now) when the password changed.
+ */
+export const editedChangedAt = (entry: Entry, password: string): string | undefined =>
+  password === entry.password ? entry.lastChangedAt : undefined;

@@ -2,7 +2,7 @@ import { createVaultKey } from '@psi-project-007/tlpass-crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, type StoredItem } from '../lib/api';
 import { decryptItem, emptyEntry, toRecord, type Entry, type EntryData } from '../lib/entries';
-import { TOUCH_DEBOUNCE_MS, editBase, touchDebouncer, touchLastUsed } from './save';
+import { TOUCH_DEBOUNCE_MS, editBase, editedChangedAt, touchDebouncer, touchLastUsed } from './save';
 
 // TPASS-195: save 'last used' without conflicts. Fake data only.
 
@@ -93,4 +93,10 @@ describe('editBase', () => {
     const edited = { ...base, version: 3, notes: 'changed elsewhere' };
     expect(editBase(base, edited)).toEqual({ version: 2, lastUsedAt: '2026-12-02T00:00:00Z' });
   });
+});
+
+describe('editedChangedAt', () => {
+  const entry: Entry = { ...DATA, id: 'a', version: 1, lastChangedAt: '2026-12-01T00:00:00Z', updatedAt: '' };
+  it('keeps the date when the password is unchanged', () => expect(editedChangedAt(entry, 'Fake-Pass-1')).toBe('2026-12-01T00:00:00Z'));
+  it('takes a new date (now) when the password changed', () => expect(editedChangedAt(entry, 'Fake-Pass-2')).toBeUndefined());
 });
