@@ -51,6 +51,43 @@ export async function encryptData(vaultKey: CryptoKey, userId: string, id: strin
   return encryptEntry(vaultKey, userId, id, data);
 }
 
+/** Only the entry fields go into the blob, so stray UI or server fields never get encrypted. */
+export const pickData = (d: EntryData): EntryData => ({
+  name: d.name,
+  url: d.url,
+  username: d.username,
+  password: d.password,
+  notes: d.notes,
+  category: d.category,
+  ...(d.lastUsedAt ? { lastUsedAt: d.lastUsedAt } : {}),
+});
+
+/** What the server stores for an entry: the encrypted blob plus the plain fields it needs. */
+export type EntryRecord = Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt'>;
+
+/** Seconds precision, as the server stores it. */
+export const nowStamp = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+/**
+ * Builds the record for an entry. data is AES-256-GCM under the Vault Key with additional
+ * data "<user id>/<item id>", so the id must be fixed before this is called.
+ * lastChangedAt defaults to now (a new or changed password).
+ */
+export async function toRecord(
+  vaultKey: CryptoKey,
+  userId: string,
+  id: string,
+  data: EntryData,
+  lastChangedAt: string = nowStamp(),
+): Promise<EntryRecord> {
+  return {
+    id,
+    data: await encryptData(vaultKey, userId, id, pickData(data)),
+    lastChangedAt,
+    priority: PRIORITY[data.category],
+  };
+}
+
 export async function decryptItem(vaultKey: CryptoKey, userId: string, item: StoredItem): Promise<Entry> {
   const data = await decryptEntry<EntryData>(vaultKey, userId, item.id, item.data);
   return {

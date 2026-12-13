@@ -5,7 +5,7 @@ import { ApiError, api, type Profile } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
-import { PRIORITY, decryptItem, encryptData, type EntryData } from './lib/entries';
+import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
 import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } from './screens/AuthScreens';
@@ -52,16 +52,6 @@ function authMessage(err: unknown): string {
   }
   return 'Something went wrong. Try again.';
 }
-
-const pickData = (d: EntryData): EntryData => ({
-  name: d.name,
-  url: d.url,
-  username: d.username,
-  password: d.password,
-  notes: d.notes,
-  category: d.category,
-  ...(d.lastUsedAt ? { lastUsedAt: d.lastUsedAt } : {}),
-});
 
 /** Each screen has its own URL. Busy keeps the URL of the step it belongs to. */
 const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
@@ -337,12 +327,7 @@ export function App() {
 
   const save = async (id: string, data: EntryData, version?: number, lastChangedAt?: string) => {
     const key = vaultStore.key!;
-    const body = {
-      id,
-      data: await encryptData(key, userId.current, id, pickData(data)),
-      priority: PRIORITY[data.category],
-      lastChangedAt: lastChangedAt ?? new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-    };
+    const body = await toRecord(key, userId.current, id, data, lastChangedAt);
     const stored = version === undefined ? await api.createItem(body) : await api.updateItem({ ...body, version });
     const entry = await decryptItem(key, userId.current, stored);
     vaultStore.setEntries(key, (all) => [...all.filter((e) => e.id !== id), entry]);

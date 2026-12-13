@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { charsetSize, generatePassword, type GeneratorOptions } from '@psi-project-007/tlpass-crypto';
 import { StrengthMeter } from './ui';
 
-const DEFAULTS: GeneratorOptions = {
+/** One click gives 20 characters with every type (TLP-023). */
+export const GENERATOR_DEFAULTS: GeneratorOptions = {
   length: 20,
   upper: true,
   lower: true,
@@ -12,7 +13,7 @@ const DEFAULTS: GeneratorOptions = {
 };
 
 export function Generator({ onUse, onCopy }: { onUse?: (password: string) => void; onCopy: (value: string, what: string) => void }) {
-  const [options, setOptions] = useState<GeneratorOptions>(DEFAULTS);
+  const [options, setOptions] = useState<GeneratorOptions>(GENERATOR_DEFAULTS);
   const [password, setPassword] = useState('');
 
   const regenerate = useCallback((o: GeneratorOptions) => {
