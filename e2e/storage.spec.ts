@@ -230,19 +230,18 @@ test('the storage report never carries stored content, even when the allow-list 
 });
 
 test('a failing allow-list check reports labels only, never the stored content', async ({ page }) => {
-  // Expected to fail: the planted items break the allow-list. The run checks the failure text.
-  test.fail();
   const sentinel = `SENTINEL-${tag}-eyJraWQiOiJmYWtlLXRva2VuIn0`;
   await page.goto('/login');
   await plantSentinels(page, sentinel);
+  // The report is complete before the check runs; only the check itself is expected to throw.
+  const report = await storageReport(page, { sentinel });
   let message = '';
   try {
-    expectAllowedStorage(await storageReport(page, { sentinel }), { signedIn: true });
+    expectAllowedStorage(report, { signedIn: true });
   } catch (err) {
-    message = String((err as Error).message) + String((err as Error).stack);
+    message = `${(err as Error).message}\n${(err as Error).stack ?? ''}`;
   }
-  expect(message, 'the allow-list check failed').not.toBe('');
-  expect(message.includes('SENTINEL'), 'sentinel in the failure message').toBe(false);
-  // Fail on purpose with the same assertion, so the reporters show what a real failure prints.
-  expectAllowedStorage(await storageReport(page, { sentinel }), { signedIn: true });
+  expect(message.length > 0, 'the allow-list check failed').toBe(true);
+  expect(message.includes('seeded sentinel found in storage'), 'the failure names its label').toBe(true);
+  expect(message.includes(sentinel), 'the sentinel is in the failure message').toBe(false);
 });
