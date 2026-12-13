@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { signUpToVault, stubBreachCheck } from './helpers';
+import { readStoredItem, subOf, tableName } from './table';
 
 // TPASS-182 (TLP-022): add a password entry. Fake data only; runs offline and on dev (TLPASS_E2E_URL).
 
@@ -68,6 +69,22 @@ test('adds an entry and stores only ciphertext and the allowed plain fields', as
   expect(secrets.map((s) => sentText.includes(s)), 'any field value in the request').toEqual(secrets.map(() => false));
   expect(secrets.map((s) => storedText.includes(s)), 'any field value in the stored record').toEqual(secrets.map(() => false));
   expect(sentText.includes(ENTRY.category), 'category in the request').toBe(false);
+
+  // AC6 at the persistence boundary (dev with TLPASS_E2E_TABLE): the record as DynamoDB holds it.
+  if (tableName) {
+    const auth = (await request.allHeaders()).authorization;
+    const record = readStoredItem(subOf(auth), String(sent.id));
+    const raw = JSON.stringify(record);
+    const names = Object.keys(record).sort();
+    console.log(`TPASS-182 stored attribute names: ${names.join(', ')}`);
+    expect(names, 'stored attribute names').toEqual(['PK', 'SK', 'data', 'lastChangedAt', 'priority', 'updatedAt', 'version']);
+    expect(record.data.S.startsWith('v1.'), 'stored data is a v1 envelope').toBe(true);
+    expect([...secrets, ENTRY.category].map((s) => raw.includes(s)), 'any field value in the stored record').toEqual(
+      [...secrets, ENTRY.category].map(() => false),
+    );
+  } else {
+    test.info().annotations.push({ type: 'skipped-check', description: 'DynamoDB record check needs TLPASS_E2E_TABLE and AWS credentials' });
+  }
 
   // AC4: in the list at once, with no reload of the vault.
   await expect(page.getByText('Entry saved.')).toBeVisible();
