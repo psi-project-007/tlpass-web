@@ -6,9 +6,8 @@ import { VaultLayout } from '../vault/Layout';
 import { filterEntries, isSearchShortcut } from '../vault/filter';
 import { splitTrash } from '../vault/load';
 import { useReveal } from '../vault/reveal';
+import { createCopier } from '../vault/copy';
 import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
-
-const CLIPBOARD_CLEAR_MS = 30_000;
 
 type View = Category | 'All' | 'Trash';
 
@@ -20,6 +19,8 @@ export interface VaultActions {
   remove: (entry: Entry) => Promise<void>;
   emptyTrash: () => Promise<void>;
   reload: () => Promise<void>;
+  /** A password was copied: record 'last used' in the background (TLP-027). */
+  used: (entry: Entry) => void;
   lock: () => void;
   logout: () => void;
   openSettings: () => void;
@@ -42,12 +43,12 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   const [showGenerator, setShowGenerator] = useState(false);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | undefined>(undefined);
-  const clipTimer = useRef<number | undefined>(undefined);
+  const copier = useRef(createCopier()).current;
 
-  const notify = (message: string) => {
+  const notify = (message: string, ms = 3500) => {
     setToast(message);
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(''), 3500);
+    toastTimer.current = window.setTimeout(() => setToast(''), ms);
   };
 
   const run = async (fn: () => Promise<void>, done?: string) => {
@@ -59,14 +60,14 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
     }
   };
 
-  /** Copies, then clears the clipboard after 30 seconds when the browser allows it (TLP-027). */
-  const copy = async (value: string, what: string) => {
+  /** Copies with a 2-second 'Copied' note; a password is cleared from the clipboard after 30 seconds (TLP-027). */
+  const copy = async (value: string, what: string, entry?: Entry) => {
     if (!value) return;
+    const isPassword = what === 'Password';
     try {
-      await navigator.clipboard.writeText(value);
-      notify(`${what} copied. The clipboard clears in 30 seconds.`);
-      window.clearTimeout(clipTimer.current);
-      clipTimer.current = window.setTimeout(() => navigator.clipboard.writeText('').catch(() => undefined), CLIPBOARD_CLEAR_MS);
+      await copier.copy(value, isPassword);
+      notify(isPassword ? 'Copied. The clipboard clears in 30 seconds.' : 'Copied', 2000);
+      if (isPassword && entry) actions.used(entry);
     } catch {
       notify('The browser blocked the clipboard.');
     }
@@ -177,7 +178,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           )}
           <ul>
             {visible.map((e) => (
-              <li key={e.id}>
+              <li key={e.id} className="row-item">
                 <button className={selectedId === e.id ? 'row selected' : 'row'} onClick={() => setSelectedId(e.id)}>
                   <span className={`avatar cat-${e.category.toLowerCase()}`}>{initials(e.name)}</span>
                   <span className="row-text">
@@ -187,6 +188,14 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                     </span>
                   </span>
                 </button>
+                {!e.deletedAt && (
+                  <span className="row-actions">
+                    {e.username && (
+                      <button className="ghost btn-sm" title="Copy username" aria-label={`Copy username of ${e.name}`} onClick={() => copy(e.username, 'Username')}>User</button>
+                    )}
+                    <button className="ghost btn-sm" title="Copy password" aria-label={`Copy password of ${e.name}`} onClick={() => copy(e.password, 'Password', e)}>Pass</button>
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -223,14 +232,14 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
               <div className="kv">
                 <span className="k">Username</span>
                 <span className="v">{selected.username || '—'}</span>
-                {selected.username && <button className="secondary btn-sm" onClick={() => copy(selected.username, 'Username')}>Copy</button>}
+                {selected.username && <button className="secondary btn-sm" aria-label="Copy username" onClick={() => copy(selected.username, 'Username')}>Copy</button>}
               </div>
               <div className="kv">
                 <span className="k">Password</span>
                 <span className="v mono" data-testid="entry-password">{revealed ? selected.password : '•'.repeat(12)}</span>
                 <span className="kv-actions">
                   <button className="secondary btn-sm" onClick={toggleReveal}>{revealed ? 'Hide' : 'Reveal'}</button>
-                  <button className="secondary btn-sm" onClick={() => copy(selected.password, 'Password')}>Copy</button>
+                  <button className="secondary btn-sm" aria-label="Copy password" onClick={() => copy(selected.password, 'Password', selected)}>Copy</button>
                 </span>
               </div>
               {selected.notes && (

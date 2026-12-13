@@ -8,6 +8,7 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
+import { editBase, touchDebouncer, touchLastUsed } from './vault/save';
 import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
@@ -333,6 +334,9 @@ export function App() {
     vaultStore.setEntries(key, (all) => [...all.filter((e) => e.id !== id), entry]);
   };
 
+  const shouldTouch = useRef(touchDebouncer());
+  const pendingTouch = useRef(new Map<string, Promise<void>>());
+
   const conflictAware = async (fn: () => Promise<void>) => {
     try {
       await fn();
@@ -358,9 +362,14 @@ export function App() {
   const actions: VaultActions = {
     add: (data) => conflictAware(() => save(crypto.randomUUID(), data)),
     update: (entry, data) =>
-      conflictAware(() =>
-        save(entry.id, data, entry.version, data.password === entry.password ? entry.lastChangedAt : undefined),
-      ),
+      conflictAware(async () => {
+        // A 'last used' save from a copy in this tab is not a conflict with this edit.
+        await pendingTouch.current.get(entry.id);
+        const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id);
+        const { version, lastUsedAt } = editBase(entry, latest);
+        const withUse = lastUsedAt ? { ...data, lastUsedAt } : data;
+        await save(entry.id, withUse, version, data.password === entry.password ? entry.lastChangedAt : undefined);
+      }),
     trash: (entry) => conflictAware(() => replace(api.trashItem(entry.id))),
     restore: (entry) => conflictAware(() => replace(api.restoreItem(entry.id))),
     remove: (entry) =>
@@ -374,6 +383,17 @@ export function App() {
         vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => !e.deletedAt));
       }),
     reload: loadEntries,
+    used: (entry) => {
+      const key = vaultStore.key;
+      if (!key || !shouldTouch.current(entry.id)) return;
+      // In the background and silent: a failure only means 'last used' is not updated.
+      const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id) ?? entry;
+      const touch = touchLastUsed({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, latest)
+        .then((saved) => vaultStore.setEntries(key, (all) => all.map((e) => (e.id === saved.id ? saved : e))))
+        .catch(() => undefined)
+        .finally(() => pendingTouch.current.delete(entry.id));
+      pendingTouch.current.set(entry.id, touch);
+    },
     lock,
     openSettings: () => setScreen({ name: 'settings' }),
     logout: () => void logout(),
