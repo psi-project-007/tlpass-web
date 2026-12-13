@@ -118,9 +118,3 @@ export function hostOf(url: string): string {
   const safe = safeUrl(url);
   return safe ? new URL(safe).hostname.replace(/^www\./, '') : '';
 }
-
-export function matches(entry: Entry, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  return [entry.name, entry.url, entry.username, entry.notes].some((f) => f.toLowerCase().includes(q));
-}

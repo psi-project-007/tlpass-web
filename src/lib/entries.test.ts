@@ -1,7 +1,7 @@
 import { DecryptError, createVaultKey } from '@psi-project-007/tlpass-crypto';
 import { describe, expect, it } from 'vitest';
 import type { StoredItem } from './api';
-import { CATEGORIES, PRIORITY, decryptItem, hostOf, matches, safeUrl, toRecord, type Entry, type EntryData } from './entries';
+import { CATEGORIES, PRIORITY, decryptItem, hostOf, safeUrl, toRecord, type EntryData } from './entries';
 
 describe('safeUrl', () => {
   it('adds https to a bare host', () => expect(safeUrl('mail.google.com')).toBe('https://mail.google.com/'));
@@ -15,16 +15,6 @@ describe('safeUrl', () => {
 
 describe('hostOf', () => {
   it('drops www', () => expect(hostOf('https://www.linkedin.com/feed')).toBe('linkedin.com'));
-});
-
-describe('matches', () => {
-  const e = { name: 'Gmail', url: 'mail.google.com', username: 'maya', notes: 'work account' } as Entry;
-  it('searches name, url, username and notes, ignoring case', () => {
-    expect(matches(e, 'GMAIL')).toBe(true);
-    expect(matches(e, 'google')).toBe(true);
-    expect(matches(e, 'work')).toBe(true);
-    expect(matches(e, 'bank')).toBe(false);
-  });
 });
 
 describe('PRIORITY', () => {

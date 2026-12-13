@@ -63,3 +63,22 @@ describe('entry list', () => {
     expect(screen.getByRole('button', { name: 'Add your first entry' })).toBeTruthy();
   });
 });
+
+describe('search box', () => {
+  it("gets focus from '/' unless another field is in use, and filters with the category", () => {
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={actions()} />);
+    const search = screen.getByLabelText('Search');
+    fireEvent.keyDown(window, { key: '/' });
+    expect(document.activeElement).toBe(search);
+
+    const sort = screen.getByLabelText('Sort by');
+    sort.focus();
+    fireEvent.keyDown(sort, { key: '/' });
+    expect(document.activeElement).toBe(sort);
+
+    fireEvent.change(search, { target: { value: 'fake' } });
+    expect(rows()).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: /^Banking/ }));
+    expect(rows().map((r) => r.querySelector('.row-title')!.textContent)).toEqual(['Bank of Fakes']);
+  });
+});

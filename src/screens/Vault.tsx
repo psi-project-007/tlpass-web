@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CATEGORIES, emptyEntry, hostOf, matches, safeUrl, type Category, type Entry, type EntryData } from '../lib/entries';
+import { CATEGORIES, emptyEntry, hostOf, safeUrl, type Category, type Entry, type EntryData } from '../lib/entries';
 import { EntryForm } from '../components/EntryForm';
 import { Generator } from '../components/Generator';
 import { VaultLayout } from '../vault/Layout';
+import { filterEntries, isSearchShortcut } from '../vault/filter';
 import { splitTrash } from '../vault/load';
 import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
 
@@ -75,10 +76,21 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
     window.clearTimeout(toastTimer.current);
   }, []);
 
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!isSearchShortcut(event)) return;
+      event.preventDefault();
+      searchBox.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const { active, trash: trashed } = useMemo(() => splitTrash(entries), [entries]);
   const visible = useMemo(() => {
-    const pool = view === 'Trash' ? trashed : view === 'All' ? active : active.filter((e) => e.category === view);
-    return sortEntries(pool.filter((e) => matches(e, query)), sort);
+    const pool = view === 'Trash' ? filterEntries(trashed, query, 'All') : filterEntries(active, query, view);
+    return sortEntries(pool, sort);
   }, [view, query, sort, active, trashed]);
   const chooseSort = (order: SortOrder) => {
     setSort(order);
@@ -100,7 +112,8 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
         <input
           className="search"
           type="search"
-          placeholder="Search name, website, username or notes"
+          placeholder="Search name, website or username (press /)"
+          ref={searchBox}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Search"
