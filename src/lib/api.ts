@@ -78,7 +78,18 @@ export const api = {
   /** Auto-lock period and lock-on-sleep (TLP-015, TLP-017); other devices read them at their next unlock. */
   updateSettings: (settings: Profile['settings']) => request<Profile['settings']>('PUT', '/profile/settings', settings),
 
-  listItems: () => request<{ items: StoredItem[] }>('GET', '/items').then((r) => r.items),
+  /** Every item, following nextToken page by page (TPASS-186). */
+  listItems: async () => {
+    const all: StoredItem[] = [];
+    let token: string | undefined;
+    do {
+      const query = token ? `?nextToken=${encodeURIComponent(token)}` : '';
+      const page = await request<{ items: StoredItem[]; nextToken?: string }>('GET', `/items${query}`);
+      all.push(...page.items);
+      token = page.nextToken;
+    } while (token);
+    return all;
+  },
   createItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt'>) =>
     request<StoredItem>('POST', '/items', item),
   updateItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt' | 'version'>) =>

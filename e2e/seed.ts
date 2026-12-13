@@ -106,7 +106,7 @@ export async function encryptedRecords(s: ApiSession, vaultKey: CryptoKey, entri
 }
 
 /**
- * Adds records to every GET /items response the page receives. The real response (status and
+ * Adds records to the last GET /items page of every load the page receives. The real response (status and
  * CORS headers) is kept; only its list grows. Used for large vaults, where posting each entry
  * to dev would take minutes.
  */
@@ -114,8 +114,9 @@ export async function serveExtraItems(page: Page, records: unknown[]) {
   await page.route(/\/items$/, async (route) => {
     if (route.request().method() !== 'GET') return route.fallback();
     const response = await route.fetch();
-    const json = (await response.json()) as { items: unknown[] };
-    await route.fulfill({ response, json: { ...json, items: [...json.items, ...records] } });
+    const json = (await response.json()) as { items: unknown[]; nextToken?: string };
+    // Added once, to the last page.
+    await route.fulfill({ response, json: json.nextToken ? json : { ...json, items: [...json.items, ...records] } });
   });
 }
 
