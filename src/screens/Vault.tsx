@@ -3,6 +3,8 @@ import { CATEGORIES, emptyEntry, hostOf, matches, safeUrl, type Category, type E
 import { EntryForm } from '../components/EntryForm';
 import { Generator } from '../components/Generator';
 import { VaultLayout } from '../vault/Layout';
+import { splitTrash } from '../vault/load';
+import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
 
 const CLIPBOARD_CLEAR_MS = 30_000;
 
@@ -32,6 +34,7 @@ function formatDate(iso?: string) {
 export function Vault({ email, entries, actions }: { email: string; entries: Entry[]; actions: VaultActions }) {
   const [view, setView] = useState<View>('All');
   const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<SortOrder>(() => loadSortOrder());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Entry | 'new' | null>(null);
   const [revealed, setRevealed] = useState(false);
@@ -72,12 +75,15 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
     window.clearTimeout(toastTimer.current);
   }, []);
 
-  const active = entries.filter((e) => !e.deletedAt);
-  const trashed = entries.filter((e) => e.deletedAt);
+  const { active, trash: trashed } = useMemo(() => splitTrash(entries), [entries]);
   const visible = useMemo(() => {
     const pool = view === 'Trash' ? trashed : view === 'All' ? active : active.filter((e) => e.category === view);
-    return pool.filter((e) => matches(e, query)).sort((a, b) => a.name.localeCompare(b.name));
-  }, [view, query, entries]); // eslint-disable-line react-hooks/exhaustive-deps
+    return sortEntries(pool.filter((e) => matches(e, query)), sort);
+  }, [view, query, sort, active, trashed]);
+  const chooseSort = (order: SortOrder) => {
+    setSort(order);
+    saveSortOrder(order);
+  };
 
   const selected = entries.find((e) => e.id === selectedId) ?? null;
   useEffect(() => setRevealed(false), [selectedId]);
@@ -129,6 +135,14 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
         </nav>
 
         <section className="list" aria-label="Entries">
+          <div className="list-head">
+            <label className="muted small">
+              Sort by{' '}
+              <select value={sort} name="sort" aria-label="Sort by" onChange={(e) => chooseSort(e.target.value as SortOrder)}>
+                {SORTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </label>
+          </div>
           {view === 'Trash' && trashed.length > 0 && (
             <div className="list-head">
               <span className="muted small">Entries in Trash are deleted for good after 30 days.</span>
@@ -155,7 +169,9 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                   <span className={`avatar cat-${e.category.toLowerCase()}`}>{initials(e.name)}</span>
                   <span className="row-text">
                     <span className="row-title">{e.name}</span>
-                    <span className="row-sub">{e.username || hostOf(e.url) || e.category}</span>
+                    <span className="row-sub">
+                      {[e.username, hostOf(e.url), e.category].filter(Boolean).join(' · ')}
+                    </span>
                   </span>
                 </button>
               </li>
