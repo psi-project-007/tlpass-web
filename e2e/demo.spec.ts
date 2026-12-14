@@ -32,7 +32,7 @@ async function signUp(page: Page): Promise<{ words: string[]; key: string }> {
     const n = Number((await input.getAttribute('name'))!.split('-')[1]);
     await input.fill(words[n - 1]);
   }
-  await page.getByRole('button', { name: 'Open my vault' }).click();
+  await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible();
   return { words, key };
 }
