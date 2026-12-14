@@ -6,8 +6,8 @@ import { heapSnapshot, master, signUpToVault, stubBreachCheck } from './helpers'
 
 const tag = Math.random().toString(36).slice(2, 10);
 const seeded = [
-  { name: `Lock-bank-${tag}`, username: `lock.user.${tag}`, password: `Lock-Pass-${tag}-A1`, notes: `lock note ${tag}` },
-  { name: `Lock-mail-${tag}`, username: `mail.user.${tag}`, password: `Mail-Pass-${tag}-B2`, notes: `mail note ${tag}` },
+  { name: `Lock-bank-${tag}`, url: `https://lock-bank-${tag}.example.test/login`, username: `lock.user.${tag}`, password: `Lock-Pass-${tag}-A1`, notes: `lock note ${tag}` },
+  { name: `Lock-mail-${tag}`, url: `https://lock-mail-${tag}.example.test/inbox`, username: `mail.user.${tag}`, password: `Mail-Pass-${tag}-B2`, notes: `mail note ${tag}` },
 ];
 const values = seeded.flatMap((e) => Object.values(e));
 
@@ -46,7 +46,15 @@ test('the lock button is on the list, the entry view and the edit form', async (
 
 test('locking from the open edit form leaves no entry value on screen or in memory', async () => {
   // The values are in the page before locking, so the checks below mean something.
-  expect(await heapSnapshot(page)).toContain(seeded[1].name);
+  // Searching parses every row's link (TPASS-191); those parsed links must go with the entries.
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByLabel('Search').fill('lock');
+  await page.getByLabel('Search').fill('');
+  await page.locator('.row', { hasText: seeded[0].name }).click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const before = await heapSnapshot(page);
+  expect(before).toContain(seeded[1].name);
+  expect(before).toContain(seeded[1].url);
   await lockButton().click();
   await expect(page.getByRole('heading', { name: 'Vault locked' })).toBeVisible();
   await expect(page).toHaveURL(/\/unlock$/);
