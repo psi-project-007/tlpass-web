@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CATEGORIES, emptyEntry, hostOf, type Category, type Entry, type EntryData } from '../lib/entries';
 import { EntryForm } from '../components/EntryForm';
 import { Generator } from '../components/Generator';
@@ -61,6 +61,39 @@ function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose: () => 
   );
 }
 
+type CopyFn = (value: string, what: string, entry?: Entry) => void;
+
+/** One list row. Memoized: a row whose entry and selection did not change is not rendered again. */
+const EntryRow = memo(function EntryRow({ entry: e, selected, onSelect, onCopy }: {
+  entry: Entry;
+  selected: boolean;
+  onSelect: (id: string) => void;
+  onCopy: CopyFn;
+}) {
+  return (
+    <li className="row-item">
+      <button className={selected ? 'row selected' : 'row'} onClick={() => onSelect(e.id)}>
+        <span className={`avatar cat-${e.category.toLowerCase()}`}>{initials(e.name)}</span>
+        <span className="row-text">
+          <span className="row-title">{e.name}</span>
+          <span className="row-sub">
+            {e.deletedAt ? daysLeftText(e.purgeAt) : [e.username, hostOf(e.url), e.category].filter(Boolean).join(' · ')}
+          </span>
+        </span>
+      </button>
+      {!e.deletedAt && (
+        <span className="row-actions">
+          {e.username && (
+            <button className="ghost btn-sm" title="Copy username" aria-label={`Copy username of ${e.name}`} onClick={() => onCopy(e.username, 'Username')}>User</button>
+          )}
+          <button className="ghost btn-sm" title="Copy password" aria-label={`Copy password of ${e.name}`} onClick={() => onCopy(e.password, 'Password', e)}>Pass</button>
+          <OpenButton url={e.url} label="Open" ariaLabel={`Open website of ${e.name}`} className="ghost btn-sm" />
+        </span>
+      )}
+    </li>
+  );
+});
+
 function formatDate(iso?: string) {
   return iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
 }
@@ -104,6 +137,11 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
       notify('The browser blocked the clipboard.');
     }
   };
+
+  // Rows get a stable function so a search keystroke re-renders only rows that changed (TPASS-191).
+  const latestCopy = useRef(copy);
+  latestCopy.current = copy;
+  const copyRef = useCallback((value: string, what: string, entry?: Entry) => latestCopy.current(value, what, entry), []);
 
   useEffect(() => () => {
     window.clearTimeout(toastTimer.current);
@@ -222,26 +260,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           )}
           <ul>
             {visible.map((e) => (
-              <li key={e.id} className="row-item">
-                <button className={selectedId === e.id ? 'row selected' : 'row'} onClick={() => setSelectedId(e.id)}>
-                  <span className={`avatar cat-${e.category.toLowerCase()}`}>{initials(e.name)}</span>
-                  <span className="row-text">
-                    <span className="row-title">{e.name}</span>
-                    <span className="row-sub">
-                      {e.deletedAt ? daysLeftText(e.purgeAt) : [e.username, hostOf(e.url), e.category].filter(Boolean).join(' · ')}
-                    </span>
-                  </span>
-                </button>
-                {!e.deletedAt && (
-                  <span className="row-actions">
-                    {e.username && (
-                      <button className="ghost btn-sm" title="Copy username" aria-label={`Copy username of ${e.name}`} onClick={() => copy(e.username, 'Username')}>User</button>
-                    )}
-                    <button className="ghost btn-sm" title="Copy password" aria-label={`Copy password of ${e.name}`} onClick={() => copy(e.password, 'Password', e)}>Pass</button>
-                    <OpenButton url={e.url} label="Open" ariaLabel={`Open website of ${e.name}`} className="ghost btn-sm" />
-                  </span>
-                )}
-              </li>
+              <EntryRow key={e.id} entry={e} selected={selectedId === e.id} onSelect={setSelectedId} onCopy={copyRef} />
             ))}
           </ul>
         </section>
