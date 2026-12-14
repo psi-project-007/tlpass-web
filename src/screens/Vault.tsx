@@ -9,6 +9,7 @@ import { splitTrash } from '../vault/load';
 import { useReveal } from '../vault/reveal';
 import { createCopier } from '../vault/copy';
 import { ConflictError } from '../vault/save';
+import { linkOf } from '../vault/links';
 import { daysLeft } from '../vault/load';
 
 const daysLeftText = (purgeAt?: string) => {
@@ -77,7 +78,7 @@ const EntryRow = memo(function EntryRow({ entry: e, selected, onSelect, onCopy }
         <span className="row-text">
           <span className="row-title">{e.name}</span>
           <span className="row-sub">
-            {e.deletedAt ? daysLeftText(e.purgeAt) : [e.username, hostOf(e.url), e.category].filter(Boolean).join(' · ')}
+            {e.deletedAt ? daysLeftText(e.purgeAt) : [e.username, linkOf(e).host, e.category].filter(Boolean).join(' · ')}
           </span>
         </span>
       </button>
@@ -87,7 +88,7 @@ const EntryRow = memo(function EntryRow({ entry: e, selected, onSelect, onCopy }
             <button className="ghost btn-sm" title="Copy username" aria-label={`Copy username of ${e.name}`} onClick={() => onCopy(e.username, 'Username')}>User</button>
           )}
           <button className="ghost btn-sm" title="Copy password" aria-label={`Copy password of ${e.name}`} onClick={() => onCopy(e.password, 'Password', e)}>Pass</button>
-          <OpenButton url={e.url} label="Open" ariaLabel={`Open website of ${e.name}`} className="ghost btn-sm" />
+          <OpenButton url={e.url} href={linkOf(e).href} label="Open" ariaLabel={`Open website of ${e.name}`} className="ghost btn-sm" />
         </span>
       )}
     </li>
