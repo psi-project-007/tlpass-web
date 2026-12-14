@@ -29,3 +29,15 @@ describe('OpenButton', () => {
     expect(open).toHaveBeenCalledWith('https://example.test/login', '_blank', 'noopener,noreferrer');
   });
 });
+
+describe('OpenButton with a checked link', () => {
+  it('uses the given link and hides for null', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    render(<OpenButton url="ignored" href="https://example.test/checked" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(open).toHaveBeenCalledWith('https://example.test/checked', '_blank', 'noopener,noreferrer');
+    cleanup();
+    render(<OpenButton url="https://example.test" href={null} />);
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+});

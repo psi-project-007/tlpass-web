@@ -88,7 +88,7 @@ const EntryRow = memo(function EntryRow({ entry: e, selected, onSelect, onCopy }
             <button className="ghost btn-sm" title="Copy username" aria-label={`Copy username of ${e.name}`} onClick={() => onCopy(e.username, 'Username')}>User</button>
           )}
           <button className="ghost btn-sm" title="Copy password" aria-label={`Copy password of ${e.name}`} onClick={() => onCopy(e.password, 'Password', e)}>Pass</button>
-          <OpenButton url={e.url} label="Open" ariaLabel={`Open website of ${e.name}`} className="ghost btn-sm" />
+          <OpenButton url={e.url} href={linkOf(e).href} label="Open" ariaLabel={`Open website of ${e.name}`} className="ghost btn-sm" />
         </span>
       )}
     </li>
