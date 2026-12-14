@@ -102,8 +102,19 @@ export async function decryptItem(vaultKey: CryptoKey, userId: string, item: Sto
   };
 }
 
-/** A link the browser can open safely: only http and https, with https assumed. */
+const safeUrlCache = new Map<string, string | null>();
+
+/** A link the browser can open safely: only http and https, with https assumed. Results are cached per string, since every list row asks. */
 export function safeUrl(url: string): string | null {
+  const hit = safeUrlCache.get(url);
+  if (hit !== undefined) return hit;
+  const result = parseSafeUrl(url);
+  if (safeUrlCache.size >= 5_000) safeUrlCache.clear();
+  safeUrlCache.set(url, result);
+  return result;
+}
+
+function parseSafeUrl(url: string): string | null {
   const trimmed = url.trim();
   if (!trimmed) return null;
   try {
