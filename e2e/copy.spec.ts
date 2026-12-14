@@ -47,6 +47,13 @@ test('copy buttons, the 30-second clear, last used and a silent retry on a versi
   await page.clock.fastForward(1_000);
   await expect.poll(() => clipboard(page)).toBe('');
 
+  // AC3: text copied elsewhere after the password is never cleared.
+  await row.getByRole('button', { name: 'Copy password of Fake Mail' }).click();
+  await page.evaluate(() => navigator.clipboard.writeText('unrelated fake text'));
+  await page.clock.fastForward(30_000);
+  await page.waitForTimeout(200);
+  expect(await clipboard(page)).toBe('unrelated fake text');
+
   // AC5: another session edits the entry; a copy here still saves, with no conflict message.
   const other = await browser.newContext({ storageState: await page.context().storageState() });
   const second = await other.newPage();

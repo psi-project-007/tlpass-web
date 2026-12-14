@@ -18,9 +18,10 @@ const browser = (): ClipboardEnv => ({
 });
 
 /**
- * Copies a value. For a password, schedules the clear: after 30 seconds, if the page has focus,
- * the clipboard is emptied, unless it can be read back and no longer holds that password
- * (the user copied something else since). Only the latest copy keeps a timer.
+ * Copies a value. For a password, schedules the clear: after 30 seconds, if the page has focus
+ * and the clipboard can be read back and still holds that password, it is emptied. Anything
+ * else (other text, reading denied or not supported) is left untouched. Only the latest copy
+ * keeps a timer.
  */
 export function createCopier(env: () => ClipboardEnv = browser) {
   let timer: number | undefined;
@@ -43,14 +44,16 @@ export function createCopier(env: () => ClipboardEnv = browser) {
   };
 }
 
+/** Empties the clipboard only when it can be read back and still holds the copied value. */
 async function clear(e: ClipboardEnv, value: string) {
-  if (!e.hasFocus()) return;
-  if (e.readText) {
-    try {
-      if ((await e.readText()) !== value) return;
-    } catch {
-      // Reading is not allowed: clear anyway, while the page has focus.
-    }
+  if (!e.hasFocus() || !e.readText) return;
+  let current: string;
+  try {
+    current = await e.readText();
+  } catch {
+    // Reading was denied: the clipboard may hold something else now, so leave it alone.
+    return;
   }
+  if (current !== value) return;
   await e.writeText('').catch(() => undefined);
 }
