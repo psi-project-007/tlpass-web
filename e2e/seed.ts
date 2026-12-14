@@ -120,12 +120,22 @@ export async function serveExtraItems(page: Page, records: unknown[]) {
   });
 }
 
-/** Encrypts and posts entries through the API, a few at a time to stay under the dev throttle. */
-export async function seedEntries(s: ApiSession, vaultKey: CryptoKey, entries: FakeEntry[], parallel = 4) {
+/**
+ * Encrypts and posts entries through the API, a few at a time to stay under the dev throttle.
+ * `perSecond` paces the writes: the dev table is provisioned at 2 write units (free tier), so a
+ * long burst drains its burst capacity and DynamoDB starts refusing writes.
+ */
+export async function seedEntries(s: ApiSession, vaultKey: CryptoKey, entries: FakeEntry[], parallel = 4, perSecond = 0) {
   let next = 0;
+  const started = Date.now();
   const worker = async () => {
     while (next < entries.length) {
-      const { lastChangedAt, ...entry } = entries[next++];
+      const n = next++;
+      if (perSecond > 0) {
+        const due = started + (n * 1000) / perSecond;
+        if (due > Date.now()) await new Promise((r) => setTimeout(r, due - Date.now()));
+      }
+      const { lastChangedAt, ...entry } = entries[n];
       const id = crypto.randomUUID();
       await call(s, 'POST', '/items', {
         id,
