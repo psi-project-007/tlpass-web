@@ -64,12 +64,41 @@ describe('createCopier', () => {
     expect(f.clipboard()).toBe('Fake-Pass-1');
   });
 
-  it('clears when reading is refused but the page has focus', async () => {
+  it.each([
+    ['reading is denied', { readText: () => Promise.reject(new Error('denied')) }],
+    ['reading is not supported', { readText: undefined }],
+  ] as const)('keeps text copied elsewhere when %s', async (_, over) => {
     vi.useFakeTimers();
-    const f = fakeEnv({ readText: () => Promise.reject(new Error('denied')) });
+    const f = fakeEnv(over);
+    await f.copier.copy('Fake-Pass-1', true);
+    f.setClipboard('unrelated text copied in another app');
+    vi.advanceTimersByTime(CLIPBOARD_CLEAR_MS);
+    await settle();
+    expect(f.clipboard()).toBe('unrelated text copied in another app');
+    expect(f.env.writeText).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['reading is denied', { readText: () => Promise.reject(new Error('denied')) }],
+    ['reading is not supported', { readText: undefined }],
+  ] as const)('never writes without a confirmed match when %s', async (_, over) => {
+    vi.useFakeTimers();
+    const f = fakeEnv(over);
     await f.copier.copy('Fake-Pass-1', true);
     vi.advanceTimersByTime(CLIPBOARD_CLEAR_MS);
     await settle();
+    expect(f.env.writeText).toHaveBeenCalledTimes(1);
+    expect(f.clipboard()).toBe('Fake-Pass-1');
+  });
+
+  it('clears a confirmed match exactly once', async () => {
+    vi.useFakeTimers();
+    const f = fakeEnv();
+    await f.copier.copy('Fake-Pass-1', true);
+    vi.advanceTimersByTime(CLIPBOARD_CLEAR_MS);
+    await settle();
+    expect(f.env.readText).toHaveBeenCalledTimes(1);
+    expect(f.env.writeText).toHaveBeenLastCalledWith('');
     expect(f.clipboard()).toBe('');
   });
 
