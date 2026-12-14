@@ -23,6 +23,8 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      app-url: ${{ steps.done.outputs.app-url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -68,8 +70,43 @@ jobs:
             --cache-control 'no-cache'
           aws s3 sync dist "s3://$APP_BUCKET" --delete --size-only
 
+      # Waits until the portal serves the index.html just built, so the e2e job below tests this
+      # build. (The deploy role may only create invalidations, not read them.)
       - name: Invalidate cache
+        id: done
         run: |
           aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths '/*' \
             --query 'Invalidation.Id' --output text
+          for i in $(seq 60); do
+            curl -fsS "$APP_URL/" | cmp -s - dist/index.html && break
+            [ "$i" = 60 ] && { echo "Portal still serves an older build"; exit 1; }
+            sleep 5
+          done
+          echo "app-url=$APP_URL" >> "$GITHUB_OUTPUT"
           echo "Portal: $APP_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  # After each deploy, the whole Playwright suite runs against the deployed portal with real
+  # Cognito and the dev API, using fresh fake accounts (TPASS-191, TPASS-196, TPASS-216).
+  e2e:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          registry-url: https://npm.pkg.github.com
+          scope: '@psi-project-007'
+
+      - run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - run: npx playwright install --with-deps chromium
+
+      # One worker keeps the fake signups and writes under the dev API throttle.
+      - run: npm run e2e -- --trace off --workers 1 --reporter=line
+        env:
+          TLPASS_E2E_URL: ${{ needs.deploy.outputs.app-url }}
