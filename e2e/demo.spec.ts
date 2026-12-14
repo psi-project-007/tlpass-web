@@ -67,7 +67,7 @@ test('demo path', async ({ page }) => {
   await expect(page.getByTestId('entry-password')).toHaveText(generated!);
   await page.getByTestId('entry-detail').getByRole('button', { name: 'Copy' }).nth(1).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(generated);
-  await expect(page.getByRole('link', { name: 'Open' })).toHaveAttribute('href', 'https://mail.google.com/');
+  await expect(page.getByTestId('entry-detail').getByRole('button', { name: 'Open website' })).toBeVisible();
 
   // Edit.
   await page.getByRole('button', { name: 'Edit' }).click();

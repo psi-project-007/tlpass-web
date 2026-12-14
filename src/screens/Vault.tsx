@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CATEGORIES, emptyEntry, hostOf, safeUrl, type Category, type Entry, type EntryData } from '../lib/entries';
+import { CATEGORIES, emptyEntry, hostOf, type Category, type Entry, type EntryData } from '../lib/entries';
 import { EntryForm } from '../components/EntryForm';
 import { Generator } from '../components/Generator';
+import { OpenButton } from '../components/OpenButton';
 import { VaultLayout } from '../vault/Layout';
 import { filterEntries, isSearchShortcut } from '../vault/filter';
 import { splitTrash } from '../vault/load';
@@ -237,6 +238,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                       <button className="ghost btn-sm" title="Copy username" aria-label={`Copy username of ${e.name}`} onClick={() => copy(e.username, 'Username')}>User</button>
                     )}
                     <button className="ghost btn-sm" title="Copy password" aria-label={`Copy password of ${e.name}`} onClick={() => copy(e.password, 'Password', e)}>Pass</button>
+                    <OpenButton url={e.url} label="Open" ariaLabel={`Open website of ${e.name}`} className="ghost btn-sm" />
                   </span>
                 )}
               </li>
@@ -267,9 +269,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                 <div className="kv">
                   <span className="k">Website</span>
                   <span className="v">{hostOf(selected.url) || selected.url}</span>
-                  {safeUrl(selected.url) && (
-                    <a className="secondary btn-sm" href={safeUrl(selected.url)!} target="_blank" rel="noopener noreferrer">Open</a>
-                  )}
+                  <OpenButton url={selected.url} ariaLabel="Open website" />
                 </div>
               )}
               <div className="kv">
