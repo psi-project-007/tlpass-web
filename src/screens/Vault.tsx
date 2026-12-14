@@ -7,6 +7,7 @@ import { filterEntries, isSearchShortcut } from '../vault/filter';
 import { splitTrash } from '../vault/load';
 import { useReveal } from '../vault/reveal';
 import { createCopier } from '../vault/copy';
+import { linkOf } from '../vault/links';
 import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
 
 type View = Category | 'All' | 'Trash';
@@ -46,7 +47,7 @@ const EntryRow = memo(function EntryRow({ entry: e, selected, onSelect, onCopy }
         <span className="row-text">
           <span className="row-title">{e.name}</span>
           <span className="row-sub">
-            {[e.username, hostOf(e.url), e.category].filter(Boolean).join(' · ')}
+            {[e.username, linkOf(e).host, e.category].filter(Boolean).join(' · ')}
           </span>
         </span>
       </button>
