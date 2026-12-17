@@ -7,7 +7,7 @@ import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './au
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type Entry, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
-import { Busy, CODE_REFUSED, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } from './screens/AuthScreens';
+import { Busy, CODE_REFUSED, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
@@ -103,6 +103,8 @@ export function App() {
     [navigate],
   );
   const [email, setEmail] = useState('');
+  /** From the profile: false shows the verify banner in the vault (TLP-002). */
+  const [emailVerified, setEmailVerified] = useState<boolean | null>(null);
   // The Vault Key, decrypted entries and profile live in the in-memory vault store (TLP-013).
   // Locking drops the Vault Key and entries. The wrapping key is held only during sign-in.
   const { entries } = useSyncExternalStore(vaultStore.subscribe, vaultStore.getSnapshot);
@@ -113,7 +115,18 @@ export function App() {
   const applyProfile = useCallback((p: Profile) => {
     vaultStore.setProfile(p);
     setSettings(p.settings);
+    setEmailVerified(Boolean(p.emailVerifiedAt));
   }, []);
+
+  /** TLP-002: checks a code for the given email; a refused code gets the one shared message. */
+  const checkCode = async (mail: string, code: string) => {
+    try {
+      await api.verifyEmail(mail, code);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 400) throw new Error(CODE_REFUSED);
+      throw new Error('Could not check the code. Check your connection and try again.');
+    }
+  };
 
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
@@ -338,7 +351,8 @@ export function App() {
       await fn();
     } catch (err) {
       if (err instanceof ApiError && err.status === 403 && err.code === 'email_unverified') {
-        throw new Error('Verify your email before saving entries: enter the 6-digit code we sent you on the verification screen after signup.');
+        setEmailVerified(false);
+        throw new Error('Verify your email before saving entries: enter the code from your email at the top of the vault.');
       }
       if (err instanceof ApiError && err.status === 409) {
         await loadEntries();
@@ -436,14 +450,7 @@ export function App() {
       return (
         <VerifyEmail
           email={screen.email}
-          verify={async (code) => {
-            try {
-              await api.verifyEmail(screen.email, code);
-            } catch (err) {
-              if (err instanceof ApiError && err.status === 400) throw new Error(CODE_REFUSED);
-              throw new Error('Could not check the code. Check your connection and try again.');
-            }
-          }}
+          verify={(code) => checkCode(screen.email, code)}
           resend={() => api.resendCode(screen.email)}
           onContinue={screen.next}
           onLogin={() => setScreen({ name: 'login' })}
@@ -467,6 +474,14 @@ export function App() {
     case 'vault':
       return (
         <>
+          {emailVerified === false && (
+            <VerifyBanner
+              email={email}
+              verify={(code) => checkCode(email, code)}
+              resend={() => api.resendCode(email)}
+              onVerified={() => setEmailVerified(true)}
+            />
+          )}
           <Vault email={email} entries={entries} actions={actions} />
           {idleWarning}
         </>

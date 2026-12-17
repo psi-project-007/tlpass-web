@@ -45,7 +45,7 @@ test('a wrong code is refused, a new code replaces the old one, and the new one 
   await expect(page.getByRole('heading', { name: 'Set up two-step login' })).toBeVisible({ timeout: 30_000 });
 });
 
-test('an account that skips verification cannot save an entry', async ({ page }) => {
+test('an account that skips verification cannot save until it verifies from the vault', async ({ page }) => {
   const email = freshEmail('unverified');
   await signUp(page, email);
 
@@ -68,4 +68,17 @@ test('an account that skips verification cannot save an entry', async ({ page })
   await expect(form.getByText(/Verify your email before saving entries/)).toBeVisible();
   await form.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible();
+
+  // The vault offers verification: the banner takes the emailed code, then saving works.
+  const banner = page.getByRole('region', { name: 'Verify your email' });
+  await expect(banner).toBeVisible();
+  await banner.getByLabel('Verification code').fill(await inboxCode(page, email));
+  await banner.getByRole('button', { name: 'Verify email' }).click();
+  await expect(banner).toHaveCount(0);
+  await page.getByRole('button', { name: '+ Add entry' }).click();
+  const again = page.getByRole('dialog', { name: 'Add entry' });
+  await again.locator('input[name=name]').fill('Fake Verified Entry');
+  await again.locator('input[name=password]').fill('fake-password-verified-1');
+  await again.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Fake Verified Entry')).toBeVisible({ timeout: 20_000 });
 });

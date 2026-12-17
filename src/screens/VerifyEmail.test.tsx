@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CODE_REFUSED, VerifyEmail } from './AuthScreens';
+import { CODE_REFUSED, VerifyBanner, VerifyEmail } from './AuthScreens';
 
 afterEach(cleanup);
 
@@ -47,5 +47,27 @@ describe('verify email screen (TPASS-129)', () => {
     await user.click(screen.getByRole('button', { name: 'Send a new code' }));
     expect(props.resend).toHaveBeenCalled();
     expect(await screen.findByRole('status')).toHaveTextContent('If this email can be registered, a new code is on its way.');
+  });
+});
+
+describe('verify banner in the vault (TPASS-129)', () => {
+  it('verifies with the code, shows a refusal, and resends', async () => {
+    const verify = vi.fn(async (code: string) => {
+      if (code !== '123456') throw new Error(CODE_REFUSED);
+    });
+    const resend = vi.fn(async () => undefined);
+    const onVerified = vi.fn();
+    render(<VerifyBanner email="a@example.test" verify={verify} resend={resend} onVerified={onVerified} />);
+    const user = userEvent.setup();
+    const box = screen.getByLabelText('Verification code');
+    await user.type(box, '000000');
+    await user.click(screen.getByRole('button', { name: 'Verify email' }));
+    expect(await screen.findByText(CODE_REFUSED)).toBeInTheDocument();
+    expect(onVerified).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Send a new code' }));
+    expect(resend).toHaveBeenCalled();
+    await user.type(screen.getByLabelText('Verification code'), '123456');
+    await user.click(screen.getByRole('button', { name: 'Verify email' }));
+    expect(onVerified).toHaveBeenCalled();
   });
 });

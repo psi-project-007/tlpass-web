@@ -185,6 +185,74 @@ export function VerifyEmail(props: {
   );
 }
 
+/**
+ * TLP-002 for an account that reached its vault without verifying (it took "Log in" on the
+ * code screen): the vault shows this until the email is verified, because saves are refused.
+ */
+export function VerifyBanner(props: {
+  email: string;
+  verify: (code: string) => Promise<void>;
+  resend: () => Promise<void>;
+  onVerified: () => void;
+}) {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const run = async (fn: () => Promise<void>, done: () => void) => {
+    setError('');
+    setNote('');
+    setBusy(true);
+    try {
+      await fn();
+      done();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : CODE_REFUSED);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(() => props.verify(code), props.onVerified);
+  };
+  return (
+    <section className="warning verify-banner" aria-label="Verify your email">
+      <p>
+        <strong>Verify your email to save entries.</strong> Enter the 6-digit code we sent to {props.email}.
+      </p>
+      <form onSubmit={submit} noValidate>
+        <Field label="Verification code">
+          <input
+            name="code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          />
+        </Field>
+        <button className="primary" disabled={!/^\d{6}$/.test(code) || busy}>Verify email</button>{' '}
+        <button
+          type="button"
+          className="link"
+          disabled={busy}
+          onClick={() =>
+            void run(props.resend, () => {
+              setCode('');
+              setNote('A new code is on its way. Codes work for 24 hours.');
+            })
+          }
+        >
+          Send a new code
+        </button>
+      </form>
+      <ErrorText>{error}</ErrorText>
+      {note && <p className="muted small" role="status">{note}</p>}
+    </section>
+  );
+}
+
 export function LoginForm(props: {
   onSubmit: (email: string, password: string) => Promise<void>;
   onSignup: () => void;
