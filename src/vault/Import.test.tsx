@@ -13,11 +13,17 @@ const CSV = [
   'Fake Shop again,https://shop.example.test/cart,demo@example.test,Fake-Pass-3!,',
 ].join('\n');
 
-function setup(onImport = vi.fn(async (e: EntryData[]) => e.length), onRecount = vi.fn(async () => 0)) {
+const VAULT = [{ url: 'mail.example.test', username: 'demo@example.test' }];
+
+function setup(
+  onImport = vi.fn(async (e: EntryData[]) => e.length),
+  onRecount = vi.fn(async () => 0),
+  onReadVault = vi.fn(async () => VAULT),
+) {
   render(
     <ImportScreen
       email="demo@example.test"
-      existing={[{ url: 'mail.example.test', username: 'demo@example.test' }]}
+      onReadVault={onReadVault}
       onImport={onImport}
       onRecount={onRecount}
       onBack={vi.fn()}
@@ -93,5 +99,16 @@ describe('import screen', () => {
     expect(onRecount).toHaveBeenLastCalledWith(['a', 'b', 'c']);
     expect(screen.getByRole('alert').textContent).toMatch(/stopped after 2 of 3 entries/);
     expect(screen.getByRole('button', { name: 'Import again' })).toBeTruthy();
+  });
+
+  it('reads the vault before every preview and refuses one when it cannot', async () => {
+    const onReadVault = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(VAULT);
+    setup(undefined, undefined, onReadVault);
+    await pick(CSV);
+    expect(screen.getByRole('alert').textContent).toMatch(/Could not read your vault to check for duplicates/);
+    expect(screen.queryByTestId('import-count')).toBeNull();
+    await pick(CSV);
+    expect(onReadVault).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('import-count').textContent).toBe('1');
   });
 });

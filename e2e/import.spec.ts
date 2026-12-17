@@ -93,14 +93,15 @@ test('an import stopped half-way keeps the saved entries and a re-run offers the
     if (request.method() !== 'POST') return route.fallback();
     batches++;
     if (batches === 1) return route.fallback();
+    offline = true;
     if (batches === 2) {
       const body = JSON.parse(request.postData() ?? '{}') as { items: unknown[] };
       await route.fetch({ postData: JSON.stringify({ items: body.items.slice(0, 3) }) });
     }
     return route.abort('internetdisconnected');
   });
-  // The disconnect lasts: reading the vault back fails too.
-  let offline = true;
+  // The disconnect lasts: once batch two is sent, reading the vault back fails too.
+  let offline = false;
   await page.route('**/items', (route) => (offline && route.request().method() === 'GET' ? route.abort('internetdisconnected') : route.fallback()));
   await chooseFile(page, 'chrome-30.csv');
   await page.getByRole('button', { name: 'Import 30' }).click();
@@ -127,6 +128,50 @@ test('an import stopped half-way keeps the saved entries and a re-run offers the
   await page.getByRole('main').getByRole('button', { name: 'Back to vault' }).click();
   await expect(allCount(page)).toHaveText('30');
   // 30 unique rows: every fixture name once.
+  const names = await page.locator('.row-title').allTextContents();
+  expect(names.filter((n) => n.startsWith('Fake Bulk'))).toHaveLength(30);
+  expect(new Set(names).size).toBe(names.length);
+});
+
+test('leaving Import after a lost answer and choosing the file again still finds every saved entry', async ({ page }) => {
+  test.setTimeout(120_000);
+  await stubBreachCheck(page);
+  await signUpToVault(page);
+
+  // Batch two is stored in full but its answer is lost, and reading the vault fails too.
+  let batches = 0;
+  let offline = false;
+  await page.route('**/items', async (route) => {
+    const request = route.request();
+    if (request.method() === 'GET') return offline ? route.abort('internetdisconnected') : route.fallback();
+    if (request.method() !== 'POST') return route.fallback();
+    batches++;
+    if (batches === 2) {
+      offline = true;
+      await route.fetch();
+      return route.abort('internetdisconnected');
+    }
+    return offline ? route.abort('internetdisconnected') : route.fallback();
+  });
+  await chooseFile(page, 'chrome-30.csv');
+  await page.getByRole('button', { name: 'Import 30' }).click();
+  await expect(page.getByRole('alert')).toContainText('could not be read to check how many');
+
+  // Leave the screen and come back while still offline: no preview without a fresh read.
+  await page.getByRole('button', { name: 'Back to vault' }).click();
+  await chooseFile(page, 'chrome-30.csv');
+  await expect(page.getByRole('alert')).toContainText('Could not read your vault to check for duplicates');
+  await expect(page.getByTestId('import-count')).toHaveCount(0);
+
+  // Reconnected: the preview reads the vault and finds all 20 saved entries.
+  offline = false;
+  await page.getByLabel('CSV file').setInputFiles(fixture('chrome-30.csv'));
+  await expect(page.getByText('20 entries have the same link and username')).toBeVisible();
+  await expect(page.getByTestId('import-count')).toHaveText('10');
+  await page.getByRole('button', { name: 'Import 10' }).click();
+  await expect(page.getByText('Imported 10 entries.')).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Back to vault' }).click();
+  await expect(allCount(page)).toHaveText('30');
   const names = await page.locator('.row-title').allTextContents();
   expect(names.filter((n) => n.startsWith('Fake Bulk'))).toHaveLength(30);
   expect(new Set(names).size).toBe(names.length);

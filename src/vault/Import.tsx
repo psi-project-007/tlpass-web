@@ -27,7 +27,7 @@ function readFile(file: File): Promise<string> {
  */
 export function ImportScreen({
   email,
-  existing,
+  onReadVault,
   onImport,
   onRecount,
   onBack,
@@ -35,8 +35,12 @@ export function ImportScreen({
   onLogout,
 }: {
   email: string;
-  /** Entries in the vault now (not in Trash), to find duplicates. */
-  existing: Pick<EntryData, 'url' | 'username'>[];
+  /**
+   * Reads the vault from the server and returns its entries (not in Trash). Every preview uses a
+   * fresh read, so entries saved by an interrupted import are always found as duplicates, even
+   * after leaving this screen (TPASS-210).
+   */
+  onReadVault: () => Promise<Pick<EntryData, 'url' | 'username'>[]>;
   onImport: (entries: EntryData[], onProgress: (saved: number) => void) => Promise<number>;
   /** Reads the vault again and counts how many of these ids are stored. */
   onRecount: (ids: string[]) => Promise<number>;
@@ -54,6 +58,13 @@ export function ImportScreen({
       const { source, entries, skipped } = readExport(await readFile(file));
       if (!entries.length) {
         setStep({ name: 'choose', error: 'This file has no logins to import.' });
+        return;
+      }
+      let existing: Pick<EntryData, 'url' | 'username'>[];
+      try {
+        existing = await onReadVault();
+      } catch {
+        setStep({ name: 'choose', error: 'Could not read your vault to check for duplicates. Check your connection and choose the file again.' });
         return;
       }
       setSkipDuplicates(true);
