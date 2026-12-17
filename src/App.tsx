@@ -400,10 +400,21 @@ export function App() {
         await logout();
         throw err;
       }
-      await loadEntries().catch(() => undefined);
-      const stored = vaultStore.getSnapshot().entries.filter((e) => sent.has(e.id)).length;
-      throw new ImportStoppedError(stored, err.cause);
+      const ids = [...sent];
+      // Without a fresh read of the vault the count is unknown, and the screen blocks a re-run.
+      const stored = await countStored(ids).catch(() => null);
+      throw new ImportStoppedError(stored, err.cause, ids);
     }
+  };
+
+  /** Reads the vault again and counts which of these imported ids are stored. */
+  const countStored = async (ids: string[]) => {
+    const key = vaultStore.key;
+    if (!key) throw new Error('locked');
+    const { entries } = await decryptAll(key, userId.current, await api.listItems());
+    vaultStore.setEntries(key, () => entries);
+    const sent = new Set(ids);
+    return entries.filter((e) => sent.has(e.id)).length;
   };
 
   const conflictAware = async (fn: () => Promise<void>) => {
@@ -554,6 +565,7 @@ export function App() {
             email={email}
             existing={entries.filter((e) => !e.deletedAt)}
             onImport={importEntries}
+            onRecount={countStored}
             onBack={() => setScreen({ name: 'vault' })}
             onLock={lock}
             onLogout={() => void logout()}

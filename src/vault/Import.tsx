@@ -9,7 +9,7 @@ type Step =
   | { name: 'preview'; source: string; entries: EntryData[]; duplicates: boolean[]; skipped: number }
   | { name: 'importing'; saved: number; total: number }
   | { name: 'done'; saved: number }
-  | { name: 'stopped'; saved: number; total: number };
+  | { name: 'stopped'; saved: number | null; total: number; ids: string[]; checking?: boolean; recheckFailed?: boolean };
 
 /** Reads the chosen file in the browser; it is never uploaded. */
 function readFile(file: File): Promise<string> {
@@ -29,6 +29,7 @@ export function ImportScreen({
   email,
   existing,
   onImport,
+  onRecount,
   onBack,
   onLock,
   onLogout,
@@ -37,6 +38,8 @@ export function ImportScreen({
   /** Entries in the vault now (not in Trash), to find duplicates. */
   existing: Pick<EntryData, 'url' | 'username'>[];
   onImport: (entries: EntryData[], onProgress: (saved: number) => void) => Promise<number>;
+  /** Reads the vault again and counts how many of these ids are stored. */
+  onRecount: (ids: string[]) => Promise<number>;
   onBack: () => void;
   onLock: () => void;
   onLogout: () => void;
@@ -68,7 +71,20 @@ export function ImportScreen({
       const saved = await onImport(entries, (n) => setStep({ name: 'importing', saved: n, total: entries.length }));
       setStep({ name: 'done', saved });
     } catch (err) {
-      setStep({ name: 'stopped', saved: err instanceof ImportStoppedError ? err.saved : 0, total: entries.length });
+      const stopped = err instanceof ImportStoppedError ? err : new ImportStoppedError(null, err);
+      setStep({ name: 'stopped', saved: stopped.saved, total: entries.length, ids: stopped.ids });
+    }
+  };
+
+  /** After a stop whose count is unknown: read the vault again before a re-run is allowed. */
+  const recount = async () => {
+    if (step.name !== 'stopped') return;
+    const current = step;
+    setStep({ ...current, checking: true, recheckFailed: false });
+    try {
+      setStep({ ...current, saved: await onRecount(current.ids), checking: false });
+    } catch {
+      setStep({ ...current, checking: false, recheckFailed: true });
     }
   };
 
@@ -150,13 +166,27 @@ export function ImportScreen({
             </>
           )}
 
-          {step.name === 'stopped' && (
+          {step.name === 'stopped' && step.saved !== null && (
             <>
               <p role="alert" className="error">
                 The import stopped after {step.saved} of {step.total} entries. The saved entries are kept. Check your connection and import the same file again, skipping duplicates, to add the rest.
               </p>
               <div className="actions end">
                 <button className="primary" onClick={() => setStep({ name: 'choose' })}>Import again</button>
+              </div>
+            </>
+          )}
+
+          {step.name === 'stopped' && step.saved === null && (
+            <>
+              <p role="alert" className="error">
+                The import stopped, and the vault could not be read to check how many of the {step.total} entries were saved. Saved entries are kept. Reconnect, then check again before importing the file again, so nothing is imported twice.
+              </p>
+              {step.recheckFailed && <p className="muted small">Still offline. Check your connection and try again.</p>}
+              <div className="actions end">
+                <button className="primary" disabled={step.checking} onClick={() => void recount()}>
+                  {step.checking ? 'Checking…' : 'Check again'}
+                </button>
               </div>
             </>
           )}

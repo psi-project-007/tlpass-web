@@ -7,10 +7,13 @@ export const PER_SECOND = 10;
 
 export class ImportStoppedError extends Error {
   constructor(
-    readonly saved: number,
+    /** How many entries are stored; null while that could not be checked against the vault. */
+    readonly saved: number | null,
     readonly cause: unknown,
+    /** The ids this import sent, to count again once the vault can be read. */
+    readonly ids: string[] = [],
   ) {
-    super(`Import stopped after ${saved} entries.`);
+    super(saved === null ? 'Import stopped; the saved count is unknown.' : `Import stopped after ${saved} entries.`);
   }
 }
 

@@ -13,12 +13,13 @@ const CSV = [
   'Fake Shop again,https://shop.example.test/cart,demo@example.test,Fake-Pass-3!,',
 ].join('\n');
 
-function setup(onImport = vi.fn(async (e: EntryData[]) => e.length)) {
+function setup(onImport = vi.fn(async (e: EntryData[]) => e.length), onRecount = vi.fn(async () => 0)) {
   render(
     <ImportScreen
       email="demo@example.test"
       existing={[{ url: 'mail.example.test', username: 'demo@example.test' }]}
       onImport={onImport}
+      onRecount={onRecount}
       onBack={vi.fn()}
       onLock={vi.fn()}
       onLogout={vi.fn()}
@@ -68,5 +69,29 @@ describe('import screen', () => {
     fireEvent.click(screen.getByLabelText('Keep all'));
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Import 3' })));
     expect(screen.getByRole('alert').textContent).toMatch(/stopped after 10 of 3 entries\. The saved entries are kept/);
+  });
+
+  it('blocks a re-run while the saved count is unknown, until the vault is read again', async () => {
+    const onRecount = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(2);
+    setup(
+      vi.fn(async () => {
+        throw new ImportStoppedError(null, new Error('offline'), ['a', 'b', 'c']);
+      }),
+      onRecount,
+    );
+    await pick(CSV);
+    fireEvent.click(screen.getByLabelText('Keep all'));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Import 3' })));
+    expect(screen.getByRole('alert').textContent).toMatch(/could not be read to check how many of the 3 entries were saved/);
+    expect(screen.queryByRole('button', { name: 'Import again' })).toBeNull();
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Check again' })));
+    expect(screen.getByText(/Still offline/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Import again' })).toBeNull();
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Check again' })));
+    expect(onRecount).toHaveBeenLastCalledWith(['a', 'b', 'c']);
+    expect(screen.getByRole('alert').textContent).toMatch(/stopped after 2 of 3 entries/);
+    expect(screen.getByRole('button', { name: 'Import again' })).toBeTruthy();
   });
 });

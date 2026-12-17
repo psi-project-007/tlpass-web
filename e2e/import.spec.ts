@@ -99,11 +99,23 @@ test('an import stopped half-way keeps the saved entries and a re-run offers the
     }
     return route.abort('internetdisconnected');
   });
+  // The disconnect lasts: reading the vault back fails too.
+  let offline = true;
+  await page.route('**/items', (route) => (offline && route.request().method() === 'GET' ? route.abort('internetdisconnected') : route.fallback()));
   await chooseFile(page, 'chrome-30.csv');
   await page.getByRole('button', { name: 'Import 30' }).click();
-  // The count comes from the vault as stored: 10 + 3.
-  await expect(page.getByRole('alert')).toContainText('stopped after 13 of 30 entries. The saved entries are kept');
+  // Without a fresh read the count is unknown, and a re-run is blocked.
+  await expect(page.getByRole('alert')).toContainText('could not be read to check how many of the 30 entries were saved');
+  await expect(page.getByRole('button', { name: 'Import again' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await expect(page.getByText('Still offline')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Import again' })).toHaveCount(0);
   expect(batches).toBe(2);
+
+  // Reconnected: the count comes from the vault as stored, 10 + 3.
+  offline = false;
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await expect(page.getByRole('alert')).toContainText('stopped after 13 of 30 entries. The saved entries are kept');
 
   await page.unrouteAll({ behavior: 'wait' });
   await page.getByRole('button', { name: 'Import again' }).click();
@@ -114,4 +126,8 @@ test('an import stopped half-way keeps the saved entries and a re-run offers the
   await expect(page.getByText('Imported 17 entries.')).toBeVisible();
   await page.getByRole('main').getByRole('button', { name: 'Back to vault' }).click();
   await expect(allCount(page)).toHaveText('30');
+  // 30 unique rows: every fixture name once.
+  const names = await page.locator('.row-title').allTextContents();
+  expect(names.filter((n) => n.startsWith('Fake Bulk'))).toHaveLength(30);
+  expect(new Set(names).size).toBe(names.length);
 });
