@@ -1,0 +1,107 @@
+import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parseCsv } from '../src/import/csv';
+import { recordRequests, signUpToVault, stubBreachCheck } from './helpers';
+
+// TPASS-211 (TLP-031): import CSV exports. Fake data only; runs offline and on dev (TLPASS_E2E_URL).
+
+const fixture = (name: string) => fileURLToPath(new URL(`fixtures/${name}`, import.meta.url));
+const SOURCES: [string, string, number][] = [
+  ['Chrome', 'chrome.csv', 2],
+  ['Bitwarden', 'bitwarden.csv', 2],
+  ['1Password', '1password.csv', 2],
+  ['LastPass', 'lastpass.csv', 2],
+  ['KeePass', 'keepass.csv', 2],
+];
+
+const allCount = (page: Page) => page.locator('.nav', { hasText: 'All entries' }).locator('.count');
+
+async function chooseFile(page: Page, file: string) {
+  await page.getByRole('button', { name: 'Import', exact: true }).click();
+  await page.getByLabel('CSV file').setInputFiles(fixture(file));
+}
+
+test('imports an export from each of the five sources and never sends a CSV value in the clear', async ({ page }) => {
+  test.setTimeout(150_000);
+  await stubBreachCheck(page);
+  await signUpToVault(page);
+  const sent = recordRequests(page);
+
+  let total = 0;
+  for (const [source, file, count] of SOURCES) {
+    await chooseFile(page, file);
+    // AC2: the count before confirming.
+    await expect(page.getByText(`${source} export:`)).toBeVisible();
+    await expect(page.getByTestId('import-count')).toHaveText(String(count));
+    await page.getByRole('button', { name: `Import ${count}` }).click();
+    // AC5: the reminder to delete the plain file.
+    await expect(page.getByText(`Imported ${count} entries.`)).toBeVisible();
+    await expect(page.getByText(/delete the CSV file from your computer/)).toBeVisible();
+    await page.getByRole('main').getByRole('button', { name: 'Back to vault' }).click();
+    total += count;
+    await expect(allCount(page)).toHaveText(String(total));
+  }
+  await expect(page.locator('.row-title', { hasText: 'Fake KeePass Router' })).toBeVisible();
+  await expect(page.locator('.row-title', { hasText: 'Fake Bitwarden Secure Note' })).toHaveCount(0);
+
+  // AC4: no request body carries any value from the files (names, links, usernames, passwords, notes).
+  const values = new Set<string>();
+  for (const [, file] of SOURCES) {
+    const [, ...rows] = parseCsv(readFileSync(fixture(file), 'utf8'));
+    for (const row of rows) for (const v of row) if (v.trim().length >= 6) values.add(v.trim());
+  }
+  const itemBodies = sent.bodies.filter((b) => b.includes('"items"'));
+  expect(itemBodies.length, 'batched POST /items calls').toBeGreaterThanOrEqual(SOURCES.length);
+  const leaked = [...values].filter((v) => sent.bodies.some((b) => b.includes(v) || b.includes(JSON.stringify(v).slice(1, -1))));
+  expect(leaked, 'CSV values found in request bodies').toEqual([]);
+});
+
+test('duplicates can be skipped or kept, and an unknown file lists the supported sources', async ({ page }) => {
+  await stubBreachCheck(page);
+  await signUpToVault(page);
+
+  await chooseFile(page, 'chrome.csv');
+  await page.getByRole('button', { name: 'Import 2' }).click();
+  await expect(page.getByText('Imported 2 entries.')).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Back to vault' }).click();
+
+  // AC3: the same file again: both rows match entries in the vault.
+  await chooseFile(page, 'chrome.csv');
+  await expect(page.getByText('2 entries have the same link and username')).toBeVisible();
+  await expect(page.getByLabel('Skip duplicates')).toBeChecked();
+  await expect(page.getByTestId('import-count')).toHaveText('0');
+  await expect(page.getByRole('button', { name: 'Import 0' })).toBeDisabled();
+  await page.getByLabel('Keep all').check();
+  await expect(page.getByTestId('import-count')).toHaveText('2');
+
+  await page.getByRole('button', { name: 'Choose another file' }).click();
+  await page.getByLabel('CSV file').setInputFiles({ name: 'other.csv', mimeType: 'text/csv', buffer: Buffer.from('site,login,secret\nfake,fake,fake\n') });
+  await expect(page.getByRole('alert')).toContainText('Chrome, Bitwarden, 1Password, LastPass and KeePass');
+});
+
+test('an import stopped half-way keeps the saved entries and a re-run offers them as duplicates', async ({ page }) => {
+  test.setTimeout(120_000);
+  await stubBreachCheck(page);
+  await signUpToVault(page);
+
+  // AC6: the network drops after two batches of 10.
+  let batches = 0;
+  await page.route('**/items', async (route) => {
+    if (route.request().method() === 'POST' && ++batches > 2) return route.abort('internetdisconnected');
+    return route.fallback();
+  });
+  await chooseFile(page, 'chrome-30.csv');
+  await page.getByRole('button', { name: 'Import 30' }).click();
+  await expect(page.getByRole('alert')).toContainText('stopped after 20 of 30 entries. The saved entries are kept');
+
+  await page.unrouteAll({ behavior: 'wait' });
+  await page.getByRole('button', { name: 'Import again' }).click();
+  await page.getByLabel('CSV file').setInputFiles(fixture('chrome-30.csv'));
+  await expect(page.getByText('20 entries have the same link and username')).toBeVisible();
+  await expect(page.getByTestId('import-count')).toHaveText('10');
+  await page.getByRole('button', { name: 'Import 10' }).click();
+  await expect(page.getByText('Imported 10 entries.')).toBeVisible();
+  await page.getByRole('main').getByRole('button', { name: 'Back to vault' }).click();
+  await expect(allCount(page)).toHaveText('30');
+});

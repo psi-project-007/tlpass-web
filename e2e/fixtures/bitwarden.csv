@@ -1,0 +1,4 @@
+folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+Fake,,login,Fake Bitwarden Bank,Fake bitwarden note,,0,https://bank.bitwarden-fake.example.test,bw.user@example.test,Fake-Bw-Pass-201!,otpauth://totp/fake?secret=JBSWY3DPEHPK3PXP
+,,login,Fake Bitwarden Forum,,,0,https://forum.bitwarden-fake.example.test,bw.user@example.test,Fake-Bw-Pass-202!,
+,,note,Fake Bitwarden Secure Note,Only a note,,0,,,,

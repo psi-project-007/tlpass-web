@@ -12,6 +12,8 @@ import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSet
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
+import { ImportScreen } from './vault/Import';
+import { ImportStoppedError, runImport } from './import/run';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
@@ -28,7 +30,8 @@ type Screen =
   | { name: 'recoveryConfirm'; words: string[] }
   | { name: 'locked' }
   | { name: 'vault' }
-  | { name: 'settings' };
+  | { name: 'settings' }
+  | { name: 'import' };
 
 /**
  * The one login message (TLP-004): a wrong email, password or code, a throttled /prelogin or a
@@ -66,6 +69,7 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   locked: '/unlock',
   vault: '/vault',
   settings: '/settings',
+  import: '/import',
 };
 
 /** Screens that need no state, so they open straight from their URL. */
@@ -360,6 +364,26 @@ export function App() {
     vaultStore.setEntries(key, (all) => [...all.filter((e) => e.id !== id), entry]);
   };
 
+  /**
+   * CSV import (TLP-031): each batch is encrypted here and saved with one POST /items call.
+   * Imported entries go to Other with priority low, and their last-changed date is today.
+   */
+  const importEntries = (entries: EntryData[], onProgress: (saved: number) => void) =>
+    runImport(
+      entries,
+      async (batch) => {
+        const key = vaultStore.key!;
+        const records = await Promise.all(batch.map((data) => toRecord(key, userId.current, crypto.randomUUID(), data)));
+        const { items } = await api.createItems(records);
+        const added = await Promise.all(items.map((item) => decryptItem(key, userId.current, item)));
+        vaultStore.setEntries(key, (all) => [...all.filter((e) => !added.some((a) => a.id === e.id)), ...added]);
+      },
+      onProgress,
+    ).catch(async (err: unknown) => {
+      if (err instanceof ImportStoppedError && err.cause instanceof AuthError) await logout();
+      throw err;
+    });
+
   const conflictAware = async (fn: () => Promise<void>) => {
     try {
       await fn();
@@ -407,6 +431,7 @@ export function App() {
     reload: loadEntries,
     lock,
     openSettings: () => setScreen({ name: 'settings' }),
+    openImport: () => setScreen({ name: 'import' }),
     logout: () => void logout(),
   };
 
@@ -422,7 +447,7 @@ export function App() {
     else navigate(PATHS[current.name], { replace: true });
   }, [location.pathname, navigate]);
 
-  const unlocked = screen.name === 'vault' || screen.name === 'settings';
+  const unlocked = screen.name === 'vault' || screen.name === 'settings' || screen.name === 'import';
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
 
@@ -497,6 +522,20 @@ export function App() {
             />
           )}
           <Vault email={email} entries={entries} actions={actions} />
+          {idleWarning}
+        </>
+      );
+    case 'import':
+      return (
+        <>
+          <ImportScreen
+            email={email}
+            existing={entries.filter((e) => !e.deletedAt)}
+            onImport={importEntries}
+            onBack={() => setScreen({ name: 'vault' })}
+            onLock={lock}
+            onLogout={() => void logout()}
+          />
           {idleWarning}
         </>
       );
