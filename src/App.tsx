@@ -5,8 +5,9 @@ import { ApiError, api, type Profile } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
-import { decryptItem, toRecord, type Entry, type EntryData } from './lib/entries';
+import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
+import { decryptAll } from './vault/load';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
@@ -145,9 +146,8 @@ export function App() {
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
     if (!key) return;
-    const items = await api.listItems();
-    const decrypted = await Promise.all(items.map((it) => decryptItem(key, userId.current, it).catch(() => null)));
-    vaultStore.setEntries(key, () => decrypted.filter((e): e is Entry => e !== null));
+    const { entries } = await decryptAll(key, userId.current, await api.listItems());
+    vaultStore.setEntries(key, () => entries);
   }, []);
 
   const openVault = useCallback(async () => {
