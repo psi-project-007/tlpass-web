@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CODE_REFUSED, VerifyBanner, VerifyEmail } from './AuthScreens';
+import { CODE_WRONG, VerifyBanner, VerifyEmail } from './AuthScreens';
 
 afterEach(cleanup);
 
@@ -34,10 +34,10 @@ describe('verify email screen (TPASS-129)', () => {
   });
 
   it('shows the refusal, clears the code and does not continue', async () => {
-    const { props, user } = setup({ verify: vi.fn(async () => Promise.reject(new Error(CODE_REFUSED))) });
+    const { props, user } = setup({ verify: vi.fn(async () => Promise.reject(new Error(CODE_WRONG))) });
     await user.type(screen.getByLabelText('Verification code'), '000000');
     await user.click(screen.getByRole('button', { name: 'Verify email' }));
-    expect(await screen.findByText(CODE_REFUSED)).toBeInTheDocument();
+    expect(await screen.findByText(CODE_WRONG)).toBeInTheDocument();
     expect(screen.getByLabelText('Verification code')).toHaveValue('');
     expect(props.onContinue).not.toHaveBeenCalled();
   });
@@ -53,7 +53,7 @@ describe('verify email screen (TPASS-129)', () => {
 describe('verify banner in the vault (TPASS-129)', () => {
   it('verifies with the code, shows a refusal, and resends', async () => {
     const verify = vi.fn(async (code: string) => {
-      if (code !== '123456') throw new Error(CODE_REFUSED);
+      if (code !== '123456') throw new Error(CODE_WRONG);
     });
     const resend = vi.fn(async () => undefined);
     const onVerified = vi.fn();
@@ -62,7 +62,7 @@ describe('verify banner in the vault (TPASS-129)', () => {
     const box = screen.getByLabelText('Verification code');
     await user.type(box, '000000');
     await user.click(screen.getByRole('button', { name: 'Verify email' }));
-    expect(await screen.findByText(CODE_REFUSED)).toBeInTheDocument();
+    expect(await screen.findByText(CODE_WRONG)).toBeInTheDocument();
     expect(onVerified).not.toHaveBeenCalled();
     await user.click(screen.getByRole('button', { name: 'Send a new code' }));
     expect(resend).toHaveBeenCalled();

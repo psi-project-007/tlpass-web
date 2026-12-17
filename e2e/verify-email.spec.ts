@@ -1,9 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { fillSignup, finishSetup, freshEmail, inboxCode, master, stubBreachCheck } from './helpers';
+import { apiBase, fillSignup, finishSetup, freshEmail, inboxCode, master, stubBreachCheck } from './helpers';
 
 // TPASS-24 / TPASS-129 (TLP-002): verify the email with the 6-digit code. Fake .test
 // addresses only: their codes go to the API's test inbox, never to a real mailbox.
 // Runs offline (cmd/local) and on dev (TLPASS_E2E_URL with TLPASS_E2E_API).
+
+const WRONG = 'That code is wrong. Check it and try again, or send a new code.';
+const offline = !process.env.TLPASS_E2E_API;
 
 async function signUp(page: import('@playwright/test').Page, email: string) {
   await stubBreachCheck(page);
@@ -27,7 +30,7 @@ test('a wrong code is refused, a new code replaces the old one, and the new one 
   // A wrong code shows the error and offers a new code.
   await codeBox.fill(first === '000000' ? '000001' : '000000');
   await verify.click();
-  await expect(page.getByText('That code is wrong or has expired. Check it, or send a new code.')).toBeVisible();
+  await expect(page.getByText(WRONG)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Send a new code' })).toBeVisible();
 
   // AC3: after a resend (one a minute), the old code stops working.
@@ -37,7 +40,7 @@ test('a wrong code is refused, a new code replaces the old one, and the new one 
   const second = await inboxCode(page, email, first);
   await codeBox.fill(first);
   await verify.click();
-  await expect(page.getByText('That code is wrong or has expired. Check it, or send a new code.')).toBeVisible();
+  await expect(page.getByText(WRONG)).toBeVisible();
 
   // AC2: the current code verifies and signup goes on to two-step login.
   await codeBox.fill(second);
@@ -81,4 +84,46 @@ test('an account that skips verification cannot save until it verifies from the 
   await again.locator('input[name=password]').fill('fake-password-verified-1');
   await again.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('Fake Verified Entry')).toBeVisible({ timeout: 20_000 });
+
+  // Saving a setting afterwards does not bring the banner back.
+  await page.getByRole('button', { name: 'Settings' }).click();
+  const saved = page.waitForResponse((r) => r.url().endsWith('/profile/settings') && r.request().method() === 'PUT');
+  await page.getByRole('combobox', { name: /Lock after inactivity/ }).selectOption('15');
+  expect((await saved).status()).toBe(200);
+  await page.getByRole('button', { name: 'Back to vault' }).click();
+  await expect(page.getByText('Fake Verified Entry')).toBeVisible();
+  await expect(banner).toHaveCount(0);
+});
+
+// AC2: expired and locked codes get their own messages, each with "Send a new code".
+test('a code with 5 wrong tries is locked until a new one is sent', async ({ page }) => {
+  const email = freshEmail('locked');
+  await signUp(page, email);
+  const code = await inboxCode(page, email);
+  const codeBox = page.getByLabel('Verification code');
+  const verify = page.getByRole('button', { name: 'Verify email' });
+  for (let i = 0; i < 5; i++) {
+    await codeBox.fill(code === '000000' ? '000001' : '000000');
+    await verify.click();
+    await expect(page.getByText(WRONG)).toBeVisible();
+    await codeBox.fill('');
+  }
+  await codeBox.fill(code);
+  await verify.click();
+  await expect(page.getByText('Too many wrong tries for that code. Send a new code.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send a new code' })).toBeVisible();
+});
+
+test('an expired code says so', async ({ page }) => {
+  // Backdating needs the local API's hook; on dev it needs the dev table (TPASS-129 step 3).
+  test.skip(!offline, 'backdating a code on dev needs AWS access to the dev table');
+  const email = freshEmail('expired');
+  await signUp(page, email);
+  const code = await inboxCode(page, email);
+  const res = await page.request.post(`${apiBase}/local/expire-code`, { data: { email } });
+  expect(res.status()).toBe(204);
+  await page.getByLabel('Verification code').fill(code);
+  await page.getByRole('button', { name: 'Verify email' }).click();
+  await expect(page.getByText('That code has expired. Send a new code.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Send a new code' })).toBeVisible();
 });

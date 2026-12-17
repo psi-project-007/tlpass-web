@@ -7,7 +7,7 @@ import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './au
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type Entry, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
-import { Busy, CODE_REFUSED, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
+import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
@@ -118,14 +118,28 @@ export function App() {
     setEmailVerified(Boolean(p.emailVerifiedAt));
   }, []);
 
-  /** TLP-002: checks a code for the given email; a refused code gets the one shared message. */
+  /** TLP-002: checks a code for the given email. A wrong (400), expired (410) and locked
+   *  (429) code each get their own message (TPASS-129 AC2). */
   const checkCode = async (mail: string, code: string) => {
     try {
       await api.verifyEmail(mail, code);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 400) throw new Error(CODE_REFUSED);
+      if (err instanceof ApiError) {
+        if (err.status === 400) throw new Error(CODE_WRONG);
+        if (err.status === 410) throw new Error(CODE_EXPIRED);
+        if (err.status === 429) throw new Error(CODE_LOCKED);
+      }
       throw new Error('Could not check the code. Check your connection and try again.');
     }
+  };
+
+  /** After verifying from the vault: the cached profile says so too, so a later
+   *  applyProfile (saving settings) cannot bring the banner back. */
+  const markVerified = () => {
+    const p = vaultStore.profile;
+    if (p) vaultStore.setProfile({ ...p, emailVerifiedAt: p.emailVerifiedAt || new Date().toISOString() });
+    setEmailVerified(true);
+    void api.getProfile().then(applyProfile, () => undefined);
   };
 
   const loadEntries = useCallback(async () => {
@@ -479,7 +493,7 @@ export function App() {
               email={email}
               verify={(code) => checkCode(email, code)}
               resend={() => api.resendCode(email)}
-              onVerified={() => setEmailVerified(true)}
+              onVerified={markVerified}
             />
           )}
           <Vault email={email} entries={entries} actions={actions} />

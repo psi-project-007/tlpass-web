@@ -101,7 +101,10 @@ export function SignupForm(props: {
 }
 
 /** Shown for a wrong, expired or used-up code, and for an email without a pending code alike. */
-export const CODE_REFUSED = 'That code is wrong or has expired. Check it, or send a new code.';
+/** TLP-002 (TPASS-129 AC2): what a refused code shows; each screen also offers a new code. */
+export const CODE_WRONG = 'That code is wrong. Check it and try again, or send a new code.';
+export const CODE_EXPIRED = 'That code has expired. Send a new code.';
+export const CODE_LOCKED = 'Too many wrong tries for that code. Send a new code.';
 
 /**
  * TLP-002: the screen after signup asks for the 6-digit code from the email. It looks the
@@ -132,7 +135,7 @@ export function VerifyEmail(props: {
     } catch (err) {
       setBusy('');
       setCode('');
-      return setError(err instanceof Error ? err.message : CODE_REFUSED);
+      return setError(err instanceof Error ? err.message : CODE_WRONG);
     }
     setBusy('Signing in…');
     try {
@@ -207,7 +210,7 @@ export function VerifyBanner(props: {
       await fn();
       done();
     } catch (err) {
-      setError(err instanceof Error ? err.message : CODE_REFUSED);
+      setError(err instanceof Error ? err.message : CODE_WRONG);
     } finally {
       setBusy(false);
     }
