@@ -85,23 +85,33 @@ test('an import stopped half-way keeps the saved entries and a re-run offers the
   await stubBreachCheck(page);
   await signUpToVault(page);
 
-  // AC6: the network drops after two batches of 10.
+  // AC6: batch two reaches the server with only 3 of its 10 entries, and its answer is lost,
+  // as when a write stops part way. Nothing after it is sent.
   let batches = 0;
   await page.route('**/items', async (route) => {
-    if (route.request().method() === 'POST' && ++batches > 2) return route.abort('internetdisconnected');
-    return route.fallback();
+    const request = route.request();
+    if (request.method() !== 'POST') return route.fallback();
+    batches++;
+    if (batches === 1) return route.fallback();
+    if (batches === 2) {
+      const body = JSON.parse(request.postData() ?? '{}') as { items: unknown[] };
+      await route.fetch({ postData: JSON.stringify({ items: body.items.slice(0, 3) }) });
+    }
+    return route.abort('internetdisconnected');
   });
   await chooseFile(page, 'chrome-30.csv');
   await page.getByRole('button', { name: 'Import 30' }).click();
-  await expect(page.getByRole('alert')).toContainText('stopped after 20 of 30 entries. The saved entries are kept');
+  // The count comes from the vault as stored: 10 + 3.
+  await expect(page.getByRole('alert')).toContainText('stopped after 13 of 30 entries. The saved entries are kept');
+  expect(batches).toBe(2);
 
   await page.unrouteAll({ behavior: 'wait' });
   await page.getByRole('button', { name: 'Import again' }).click();
   await page.getByLabel('CSV file').setInputFiles(fixture('chrome-30.csv'));
-  await expect(page.getByText('20 entries have the same link and username')).toBeVisible();
-  await expect(page.getByTestId('import-count')).toHaveText('10');
-  await page.getByRole('button', { name: 'Import 10' }).click();
-  await expect(page.getByText('Imported 10 entries.')).toBeVisible();
+  await expect(page.getByText('13 entries have the same link and username')).toBeVisible();
+  await expect(page.getByTestId('import-count')).toHaveText('17');
+  await page.getByRole('button', { name: 'Import 17' }).click();
+  await expect(page.getByText('Imported 17 entries.')).toBeVisible();
   await page.getByRole('main').getByRole('button', { name: 'Back to vault' }).click();
   await expect(allCount(page)).toHaveText('30');
 });

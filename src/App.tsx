@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
-import { ApiError, api, type Profile } from './lib/api';
+import { ApiError, api, type Profile, type StoredItem } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
@@ -367,22 +367,44 @@ export function App() {
   /**
    * CSV import (TLP-031): each batch is encrypted here and saved with one POST /items call.
    * Imported entries go to Other with priority low, and their last-changed date is today.
+   * When a batch fails, the vault is read again and the imported ids that are really stored
+   * are counted (a batch can stop part way, or its answer can be lost), so the count is right
+   * and a re-run offers exactly those entries as duplicates (TPASS-210).
    */
-  const importEntries = (entries: EntryData[], onProgress: (saved: number) => void) =>
-    runImport(
-      entries,
-      async (batch) => {
-        const key = vaultStore.key!;
-        const records = await Promise.all(batch.map((data) => toRecord(key, userId.current, crypto.randomUUID(), data)));
-        const { items } = await api.createItems(records);
-        const added = await Promise.all(items.map((item) => decryptItem(key, userId.current, item)));
-        vaultStore.setEntries(key, (all) => [...all.filter((e) => !added.some((a) => a.id === e.id)), ...added]);
-      },
-      onProgress,
-    ).catch(async (err: unknown) => {
-      if (err instanceof ImportStoppedError && err.cause instanceof AuthError) await logout();
-      throw err;
-    });
+  const importEntries = async (entries: EntryData[], onProgress: (saved: number) => void) => {
+    const key = vaultStore.key!;
+    const sent = new Set<string>();
+    const addStored = async (items: StoredItem[]) => {
+      const added = await Promise.all(items.map((item) => decryptItem(key, userId.current, item)));
+      vaultStore.setEntries(key, (all) => [...all.filter((e) => !added.some((a) => a.id === e.id)), ...added]);
+    };
+    try {
+      return await runImport(
+        entries,
+        async (batch) => {
+          const records = await Promise.all(batch.map((data) => toRecord(key, userId.current, crypto.randomUUID(), data)));
+          records.forEach((r) => sent.add(r.id));
+          try {
+            await addStored((await api.createItems(records)).items);
+          } catch (err) {
+            const partial = (err instanceof ApiError && (err.body as { items?: StoredItem[] } | undefined)?.items) || [];
+            await addStored(partial);
+            throw err;
+          }
+        },
+        onProgress,
+      );
+    } catch (err) {
+      if (!(err instanceof ImportStoppedError)) throw err;
+      if (err.cause instanceof AuthError) {
+        await logout();
+        throw err;
+      }
+      await loadEntries().catch(() => undefined);
+      const stored = vaultStore.getSnapshot().entries.filter((e) => sent.has(e.id)).length;
+      throw new ImportStoppedError(stored, err.cause);
+    }
+  };
 
   const conflictAware = async (fn: () => Promise<void>) => {
     try {
