@@ -31,7 +31,7 @@ export function subOf(bearer: string): string {
  * TPASS-129 step 3: backdates the pending code of a fake .test sign-up on the dev table, so
  * it has expired and a resend is allowed at once. Runs in the test runner with the runner's
  * own AWS credentials (no API endpoint exists for this). Refuses any table but tlpass-dev and
- * any address that is not a reserved .test one.
+ * any address that is not a reserved .test one. It writes only verifyExpiresAt and verifySentAt.
  */
 export function backdateCode(email: string): void {
   if (tableName !== 'tlpass-dev') throw new Error(`refusing to backdate on table ${tableName ?? '(unset)'}: dev only`);
@@ -53,7 +53,8 @@ export function backdateCode(email: string): void {
     'update-item',
     '--key', JSON.stringify({ PK: { S: `USER#${userId}` }, SK: { S: 'PROFILE' } }),
     '--update-expression', 'SET verifyExpiresAt = :e, verifySentAt = :s',
-    '--condition-expression', 'attribute_exists(verifyCodeHash) AND attribute_not_exists(emailVerifiedAt)',
+    // The dev role may name only PK, SK and these two timestamps, so the condition uses PK alone.
+    '--condition-expression', 'attribute_exists(PK)',
     '--expression-attribute-values', JSON.stringify({ ':e': { S: iso(60_000) }, ':s': { S: iso(120_000) } }),
   ]);
 }
