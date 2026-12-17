@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 /**
  * Reads one stored item straight from the dev DynamoDB table, in the test runner (never the
@@ -24,4 +25,35 @@ export function readStoredItem(userId: string, itemId: string): Record<string, R
 /** The Cognito sub from an ID token, read in the runner. */
 export function subOf(bearer: string): string {
   return JSON.parse(Buffer.from(bearer.replace(/^Bearer /, '').split('.')[1], 'base64url').toString()).sub;
+}
+
+/**
+ * TPASS-129 step 3: backdates the pending code of a fake .test sign-up on the dev table, so
+ * it has expired and a resend is allowed at once. Runs in the test runner with the runner's
+ * own AWS credentials (no API endpoint exists for this). Refuses any table but tlpass-dev and
+ * any address that is not a reserved .test one.
+ */
+export function backdateCode(email: string): void {
+  if (tableName !== 'tlpass-dev') throw new Error(`refusing to backdate on table ${tableName ?? '(unset)'}: dev only`);
+  const normalized = email.trim().toLowerCase();
+  if (!normalized.endsWith('.test')) throw new Error('refusing to backdate a non-.test address');
+  const hash = createHash('sha256').update(normalized).digest('hex');
+  const aws = (args: string[]) =>
+    execFileSync('aws', ['dynamodb', ...args, '--table-name', tableName, '--output', 'json'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  const prelogin = JSON.parse(
+    aws(['get-item', '--consistent-read', '--key', JSON.stringify({ PK: { S: `EMAIL#${hash}` }, SK: { S: 'PRELOGIN' } })]),
+  ) as { Item?: { userId?: { S: string } } };
+  const userId = prelogin.Item?.userId?.S;
+  if (!userId) throw new Error('no sign-up for that address');
+  const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  aws([
+    'update-item',
+    '--key', JSON.stringify({ PK: { S: `USER#${userId}` }, SK: { S: 'PROFILE' } }),
+    '--update-expression', 'SET verifyExpiresAt = :e, verifySentAt = :s',
+    '--condition-expression', 'attribute_exists(verifyCodeHash) AND attribute_not_exists(emailVerifiedAt)',
+    '--expression-attribute-values', JSON.stringify({ ':e': { S: iso(60_000) }, ':s': { S: iso(120_000) } }),
+  ]);
 }

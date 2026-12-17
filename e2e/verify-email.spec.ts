@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { backdateCode, tableName } from './table';
 import { apiBase, fillSignup, finishSetup, freshEmail, inboxCode, master, stubBreachCheck } from './helpers';
 
 // TPASS-24 / TPASS-129 (TLP-002): verify the email with the 6-digit code. Fake .test
@@ -114,16 +115,30 @@ test('a code with 5 wrong tries is locked until a new one is sent', async ({ pag
   await expect(page.getByRole('button', { name: 'Send a new code' })).toBeVisible();
 });
 
-test('an expired code says so', async ({ page }) => {
-  // Backdating needs the local API's hook; on dev it needs the dev table (TPASS-129 step 3).
-  test.skip(!offline, 'backdating a code on dev needs AWS access to the dev table');
+test('an expired code says so, and a new code then verifies', async ({ page }) => {
+  // Offline: cmd/local's backdating hook. On dev: e2e/table.ts with TLPASS_E2E_TABLE=tlpass-dev
+  // and AWS credentials in the runner (TPASS-129 step 3); without them the case is skipped.
+  test.skip(!offline && !tableName, 'expiry on dev needs TLPASS_E2E_TABLE=tlpass-dev and AWS credentials');
   const email = freshEmail('expired');
   await signUp(page, email);
-  const code = await inboxCode(page, email);
-  const res = await page.request.post(`${apiBase}/local/expire-code`, { data: { email } });
-  expect(res.status()).toBe(204);
-  await page.getByLabel('Verification code').fill(code);
-  await page.getByRole('button', { name: 'Verify email' }).click();
+  const first = await inboxCode(page, email);
+  if (offline) {
+    const res = await page.request.post(`${apiBase}/local/expire-code`, { data: { email } });
+    expect(res.status()).toBe(204);
+  } else {
+    backdateCode(email);
+  }
+  const codeBox = page.getByLabel('Verification code');
+  const verify = page.getByRole('button', { name: 'Verify email' });
+  await codeBox.fill(first);
+  await verify.click();
   await expect(page.getByText('That code has expired. Send a new code.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Send a new code' })).toBeVisible();
+
+  // The resend prompt works: a new code arrives and verifies.
+  await page.getByRole('button', { name: 'Send a new code' }).click();
+  await expect(page.getByRole('status')).toHaveText(/a new code is on its way/);
+  const second = await inboxCode(page, email, first);
+  await codeBox.fill(second);
+  await verify.click();
+  await expect(page.getByRole('heading', { name: 'Set up two-step login' })).toBeVisible({ timeout: 30_000 });
 });
