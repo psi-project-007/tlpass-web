@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       app-url: ${{ steps.done.outputs.app-url }}
+      api-url: ${{ steps.done.outputs.api-url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -83,6 +84,7 @@ jobs:
             sleep 5
           done
           echo "app-url=$APP_URL" >> "$GITHUB_OUTPUT"
+          echo "api-url=$VITE_API_URL" >> "$GITHUB_OUTPUT"
           echo "Portal: $APP_URL" >> "$GITHUB_STEP_SUMMARY"
 
   # After each deploy, the whole Playwright suite runs against the deployed portal with real
@@ -110,3 +112,5 @@ jobs:
       - run: npm run e2e -- --trace off --workers 1 --reporter=line
         env:
           TLPASS_E2E_URL: ${{ needs.deploy.outputs.app-url }}
+          # The verify-email tests read codes for .test addresses from the dev test inbox.
+          TLPASS_E2E_API: ${{ needs.deploy.outputs.api-url }}

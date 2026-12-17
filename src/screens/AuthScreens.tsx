@@ -100,28 +100,87 @@ export function SignupForm(props: {
   );
 }
 
+/** Shown for a wrong, expired or used-up code, and for an email without a pending code alike. */
+export const CODE_REFUSED = 'That code is wrong or has expired. Check it, or send a new code.';
+
 /**
- * The screen after signup, the same for a new and an already registered email (TLP-001).
- * Email verification (TLP-002) is deferred by DEC-024, so it leads on to two-step login setup.
+ * TLP-002: the screen after signup asks for the 6-digit code from the email. It looks the
+ * same for a new and an already registered email (TLP-001). A correct code verifies the
+ * email and goes on to two-step login setup; "Send a new code" replaces the old one.
  */
-export function VerifyEmail({ email, onContinue }: { email: string; onContinue: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
+export function VerifyEmail(props: {
+  email: string;
+  verify: (code: string) => Promise<void>;
+  resend: () => Promise<void>;
+  onContinue: () => Promise<void>;
+  onLogin: () => void;
+}) {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const go = async () => {
+  const [note, setNote] = useState('');
+  const ready = /^\d{6}$/.test(code);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready) return;
     setError('');
-    setBusy(true);
+    setNote('');
+    setBusy('Checking the code…');
     try {
-      await onContinue();
+      await props.verify(code);
+    } catch (err) {
+      setBusy('');
+      setCode('');
+      return setError(err instanceof Error ? err.message : CODE_REFUSED);
+    }
+    setBusy('Signing in…');
+    try {
+      await props.onContinue();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Try again.');
     } finally {
-      setBusy(false);
+      setBusy('');
     }
   };
+
+  const resend = async () => {
+    setError('');
+    setNote('');
+    setBusy('Sending a new code…');
+    try {
+      await props.resend();
+      setCode('');
+      setNote('If this email can be registered, a new code is on its way. Codes work for 24 hours.');
+    } catch {
+      setError('Could not send a new code. Check your connection and try again.');
+    } finally {
+      setBusy('');
+    }
+  };
+
   return (
-    <Card title="Check your inbox" subtitle={<>If <strong>{email}</strong> can be registered, your account is ready. Email verification is not switched on yet, so you can continue straight to two-step login.</>}>
-      <ErrorText>{error}</ErrorText>
-      <button className="primary block" onClick={go} disabled={busy}>{busy ? <Spinner label="Signing in…" /> : 'Continue'}</button>
+    <Card title="Check your inbox" subtitle={<>If <strong>{props.email}</strong> can be registered, we sent a 6-digit code to it. Enter it to verify your email.</>}>
+      <form onSubmit={submit} noValidate>
+        <Field label="Verification code">
+          <input
+            name="code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            autoFocus
+          />
+        </Field>
+        <ErrorText>{error}</ErrorText>
+        {note && <p className="muted small" role="status">{note}</p>}
+        <button className="primary block" disabled={!ready || !!busy}>{busy ? <Spinner label={busy} /> : 'Verify email'}</button>
+      </form>
+      <p className="switch">
+        No code, or it expired? <button className="link" onClick={resend} disabled={!!busy}>Send a new code</button>
+      </p>
+      <p className="switch">Already verified? <button className="link" onClick={props.onLogin}>Log in</button></p>
     </Card>
   );
 }

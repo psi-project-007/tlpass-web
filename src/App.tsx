@@ -7,7 +7,7 @@ import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './au
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type Entry, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
-import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } from './screens/AuthScreens';
+import { Busy, CODE_REFUSED, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
@@ -337,6 +337,9 @@ export function App() {
     try {
       await fn();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && err.code === 'email_unverified') {
+        throw new Error('Verify your email before saving entries: enter the 6-digit code we sent you on the verification screen after signup.');
+      }
       if (err instanceof ApiError && err.status === 409) {
         await loadEntries();
         throw new Error('This entry was changed on another device. The latest version is loaded; make your change again.');
@@ -430,7 +433,22 @@ export function App() {
     case 'mfa':
       return <MfaCode onSubmit={screen.submit} onCancel={() => void logout()} />;
     case 'verifyEmail':
-      return <VerifyEmail email={screen.email} onContinue={screen.next} />;
+      return (
+        <VerifyEmail
+          email={screen.email}
+          verify={async (code) => {
+            try {
+              await api.verifyEmail(screen.email, code);
+            } catch (err) {
+              if (err instanceof ApiError && err.status === 400) throw new Error(CODE_REFUSED);
+              throw new Error('Could not check the code. Check your connection and try again.');
+            }
+          }}
+          resend={() => api.resendCode(screen.email)}
+          onContinue={screen.next}
+          onLogin={() => setScreen({ name: 'login' })}
+        />
+      );
     case 'recoveryShow':
       return <RecoveryKeyShow words={screen.words} onNext={() => setScreen({ name: 'recoveryConfirm', words: screen.words })} />;
     case 'recoveryConfirm':
