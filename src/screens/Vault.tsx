@@ -5,6 +5,7 @@ import { Generator } from '../components/Generator';
 import { VaultLayout } from '../vault/Layout';
 import { filterEntries, isSearchShortcut } from '../vault/filter';
 import { splitTrash } from '../vault/load';
+import { useReveal } from '../vault/reveal';
 import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
 
 const CLIPBOARD_CLEAR_MS = 30_000;
@@ -38,7 +39,6 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   const [sort, setSort] = useState<SortOrder>(() => loadSortOrder());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Entry | 'new' | null>(null);
-  const [revealed, setRevealed] = useState(false);
   const [showGenerator, setShowGenerator] = useState(false);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | undefined>(undefined);
@@ -98,7 +98,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   };
 
   const selected = entries.find((e) => e.id === selectedId) ?? null;
-  useEffect(() => setRevealed(false), [selectedId]);
+  const [revealed, toggleReveal] = useReveal(selectedId);
 
   const counts = (c: View) =>
     c === 'All' ? active.length : c === 'Trash' ? trashed.length : active.filter((e) => e.category === c).length;
@@ -229,7 +229,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                 <span className="k">Password</span>
                 <span className="v mono" data-testid="entry-password">{revealed ? selected.password : '•'.repeat(12)}</span>
                 <span className="kv-actions">
-                  <button className="secondary btn-sm" onClick={() => setRevealed(!revealed)}>{revealed ? 'Hide' : 'Reveal'}</button>
+                  <button className="secondary btn-sm" onClick={toggleReveal}>{revealed ? 'Hide' : 'Reveal'}</button>
                   <button className="secondary btn-sm" onClick={() => copy(selected.password, 'Password')}>Copy</button>
                 </span>
               </div>
