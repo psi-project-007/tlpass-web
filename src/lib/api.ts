@@ -7,7 +7,8 @@ export interface Profile {
   slots: { master: string; recovery: string };
   settings: { autoLockMinutes: number; lockOnSleep: boolean };
   recoveryConfirmed: boolean;
-  emailVerified: boolean;
+  /** Empty until the email code is verified (TLP-002); entry saves are refused until then. */
+  emailVerifiedAt: string;
   createdAt: string;
 }
 
@@ -71,6 +72,10 @@ export const api = {
   endSession: (idToken: string) => request<void>('DELETE', '/sessions/current', undefined, idToken),
   prelogin: (email: string) =>
     request<{ kdf: KdfSettings }>('GET', `/prelogin?email=${encodeURIComponent(email)}`, undefined, false),
+  /** TLP-002: checks the emailed code. A wrong, expired or unknown one is 400 invalid_code. */
+  verifyEmail: (email: string, code: string) => request<void>('POST', '/verify-email', { email, code }, false),
+  /** Sends a new code that replaces the old one. Always 202, known email or not. */
+  resendCode: (email: string) => request<void>('POST', '/verify-email/resend', { email }, false),
   getProfile: () => request<Profile>('GET', '/profile'),
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>
     request<Profile>('POST', '/profile', body),
