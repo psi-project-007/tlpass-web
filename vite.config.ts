@@ -6,7 +6,9 @@ import react from '@vitejs/plugin-react';
 // Vite's dev server injects inline scripts, so the policy is added only to the production build.
 const CSP = [
   "default-src 'self'",
-  "script-src 'self' 'wasm-unsafe-eval'",
+  // Cloudflare Turnstile, the human check on the login screen after a lock (TLP-005).
+  "script-src 'self' 'wasm-unsafe-eval' https://challenges.cloudflare.com",
+  "frame-src https://challenges.cloudflare.com",
   "style-src 'self'",
   "img-src 'self' data:",
   "connect-src 'self' https://cognito-idp.eu-central-1.amazonaws.com https://*.execute-api.eu-central-1.amazonaws.com https://api.pwnedpasswords.com",

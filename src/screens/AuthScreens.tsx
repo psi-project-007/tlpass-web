@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { isBreached } from '../auth/breachCheck';
 import { totpUri } from '../auth/client';
 import { checkRules } from '../auth/passwordRules';
+import { HumanCheck } from '../components/HumanCheck';
 import { Card, ErrorText, Field, PasswordInput, RuleList, Spinner, StrengthMeter } from '../components/ui';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -256,8 +257,20 @@ export function VerifyBanner(props: {
   );
 }
 
+/** The login screen's message when a human check is needed (TLP-005). */
+export const HUMAN_CHECK =
+  'Too many login attempts. Complete the human check, then try again. During a lock this takes up to 15 minutes.';
+
+/** Thrown by the login handler when the sign-in needs a human check first (TLP-005). */
+export class HumanCheckNeeded extends Error {
+  constructor() {
+    super(HUMAN_CHECK);
+  }
+}
+
 export function LoginForm(props: {
-  onSubmit: (email: string, password: string) => Promise<void>;
+  /** turnstile is the human check's token, once a check is shown. */
+  onSubmit: (email: string, password: string, turnstile?: string) => Promise<void>;
   onSignup: () => void;
   initialError?: string;
 }) {
@@ -265,19 +278,31 @@ export function LoginForm(props: {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(props.initialError ?? '');
+  // Once asked for, the check stays for every later attempt on this screen. Each attempt
+  // uses its token up, so a new check (round) follows every attempt.
+  const [check, setCheck] = useState(false);
+  const [token, setToken] = useState('');
+  const [round, setRound] = useState(0);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
     if (!email.trim() || !password) return setError('Enter your email and master password.');
+    if (check && !token) return setError('Complete the human check first.');
     setBusy(true);
+    const used = check ? token : undefined;
     try {
-      await props.onSubmit(email.trim(), password);
+      await props.onSubmit(email.trim(), password, used);
     } catch (err) {
       setPassword('');
+      if (err instanceof HumanCheckNeeded) setCheck(true);
       setError(err instanceof Error ? err.message : 'Something went wrong. Try again.');
     } finally {
       setBusy(false);
+      if (used !== undefined) {
+        setToken('');
+        setRound((r) => r + 1);
+      }
     }
   };
 
@@ -290,6 +315,7 @@ export function LoginForm(props: {
         <Field label="Master password">
           <PasswordInput value={password} onChange={setPassword} autoComplete="current-password" name="master" />
         </Field>
+        {check && <HumanCheck key={round} onToken={setToken} />}
         <ErrorText>{error}</ErrorText>
         <button className="primary block" disabled={busy}>{busy ? <Spinner label="Deriving your keys…" /> : 'Continue'}</button>
       </form>
