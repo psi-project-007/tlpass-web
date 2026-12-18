@@ -95,6 +95,9 @@ export const api = {
     } while (token);
     return all;
   },
+  /** Entries changed at or after a server updatedAt, Trash included (TLP-033 sync). */
+  listChangedItems: (since: string) =>
+    request<{ items: StoredItem[] }>('GET', `/items?since=${encodeURIComponent(since)}`).then((r) => r.items),
   createItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt'>) =>
     request<StoredItem>('POST', '/items', item),
   updateItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt' | 'version'>) =>

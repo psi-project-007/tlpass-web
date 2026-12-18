@@ -13,6 +13,7 @@ import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
+import { latestUpdatedAt, mergeChanges, startPolling } from './vault/sync';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
 
@@ -423,6 +424,30 @@ export function App() {
   }, [location.pathname, navigate]);
 
   const unlocked = screen.name === 'vault' || screen.name === 'settings';
+
+  /**
+   * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
+   * again, fetch the entries changed since the newest server updatedAt held in memory and merge
+   * them in. Unlock already does a full load, and so does Refresh. A 401 ends the sign-in.
+   */
+  const syncNow = useCallback(async () => {
+    const key = vaultStore.key;
+    if (!key) return;
+    const since = latestUpdatedAt(vaultStore.getSnapshot().entries);
+    if (!since) return loadEntries();
+    let items;
+    try {
+      items = await api.listChangedItems(since);
+    } catch (err) {
+      if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
+      throw err;
+    }
+    const changed = (await Promise.all(items.map((it) => decryptItem(key, userId.current, it).catch(() => null)))).filter(
+      (e): e is NonNullable<typeof e> => e !== null,
+    );
+    vaultStore.setEntries(key, (all) => mergeChanges(all, changed));
+  }, [loadEntries, logout]);
+  useEffect(() => (unlocked ? startPolling(syncNow) : undefined), [unlocked, syncNow]);
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
 

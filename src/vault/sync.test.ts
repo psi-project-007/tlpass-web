@@ -1,0 +1,87 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Entry } from '../lib/entries';
+import { latestUpdatedAt, mergeChanges, startPolling, SYNC_INTERVAL_MS } from './sync';
+
+// TPASS-213. Fake data only.
+const entry = (id: string, version: number, updatedAt: string, over: Partial<Entry> = {}): Entry => ({
+  id, version, updatedAt, lastChangedAt: updatedAt, name: `Fake ${id}`, url: '', username: '', password: 'p', notes: '', category: 'Other', ...over,
+});
+
+describe('mergeChanges', () => {
+  it('adds new entries, replaces older versions, keeps newer local ones and moves Trash changes', () => {
+    const list = [entry('a', 1, '2026-12-09T10:00:00Z'), entry('b', 3, '2026-12-09T10:00:00Z'), entry('c', 1, '2026-12-09T10:00:00Z')];
+    const out = mergeChanges(list, [
+      entry('a', 2, '2026-12-09T10:01:00Z', { name: 'Fake a edited' }),
+      entry('b', 2, '2026-12-09T09:59:00Z', { name: 'stale' }),
+      entry('c', 2, '2026-12-09T10:02:00Z', { deletedAt: '2026-12-09T10:02:00Z' }),
+      entry('d', 1, '2026-12-09T10:03:00Z'),
+    ]);
+    const byId = Object.fromEntries(out.map((e) => [e.id, e]));
+    expect(byId.a.name).toBe('Fake a edited');
+    expect(byId.b.version).toBe(3);
+    expect(byId.c.deletedAt).toBe('2026-12-09T10:02:00Z');
+    expect(byId.d).toBeTruthy();
+    expect(latestUpdatedAt(out)).toBe('2026-12-09T10:03:00Z');
+  });
+
+  it('returns the same list when nothing changed', () => {
+    const list = [entry('a', 1, '2026-12-09T10:00:00Z')];
+    expect(mergeChanges(list, [])).toBe(list);
+    expect(latestUpdatedAt([])).toBe('');
+  });
+});
+
+describe('startPolling', () => {
+  let visibility: DocumentVisibilityState = 'visible';
+  const setVisibility = (v: DocumentVisibilityState) => {
+    visibility = v;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+  afterEach(() => {
+    vi.useRealTimers();
+    visibility = 'visible';
+  });
+
+  it('polls every 60 seconds only while visible, at once when visible again, and never after stop', async () => {
+    vi.useFakeTimers();
+    const poll = vi.fn(async () => undefined);
+    const stop = startPolling(poll);
+    await vi.advanceTimersByTimeAsync(SYNC_INTERVAL_MS - 1);
+    expect(poll).toHaveBeenCalledTimes(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(poll).toHaveBeenCalledTimes(1);
+
+    setVisibility('hidden');
+    await vi.advanceTimersByTimeAsync(3 * SYNC_INTERVAL_MS);
+    expect(poll).toHaveBeenCalledTimes(1);
+
+    setVisibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(poll).toHaveBeenCalledTimes(2);
+
+    stop();
+    await vi.advanceTimersByTimeAsync(3 * SYNC_INTERVAL_MS);
+    setVisibility('hidden');
+    setVisibility('visible');
+    expect(poll).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not overlap polls and keeps going after a failed one', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const poll = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(() => new Promise<void>((r) => (release = r)))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValue(undefined);
+    const stop = startPolling(poll, 1000);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(poll).toHaveBeenCalledTimes(1);
+    release();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(poll).toHaveBeenCalledTimes(3);
+    stop();
+  });
+});
