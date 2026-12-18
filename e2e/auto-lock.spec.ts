@@ -10,20 +10,24 @@ const lockedHeading = (page: Page) => page.getByRole('heading', { name: 'Vault l
 const warning = (page: Page) => page.getByRole('alertdialog', { name: 'Auto-lock warning' });
 const vaultHeading = (page: Page) => page.getByRole('heading', { name: 'Your vault is empty' });
 
-/** Resolves once this page receives the next activity message from another tab. */
-function nextActivityMessage(page: Page) {
-  return page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        const channel = new BroadcastChannel('tlpass');
-        channel.onmessage = (event) => {
-          if (event.data?.type === 'activity') {
-            channel.close();
-            resolve();
-          }
-        };
-      }),
-  );
+/**
+ * Starts listening on this page for the next activity message from another tab, and returns a
+ * function that waits for it. The listener exists before this resolves, so an activity sent
+ * afterwards is never missed.
+ */
+async function listenForActivity(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate(() => {
+    (window as unknown as { activitySeen: Promise<void> }).activitySeen = new Promise<void>((resolve) => {
+      const channel = new BroadcastChannel('tlpass');
+      channel.onmessage = (event) => {
+        if (event.data?.type === 'activity') {
+          channel.close();
+          resolve();
+        }
+      };
+    });
+  });
+  return () => page.evaluate(() => (window as unknown as { activitySeen: Promise<void> }).activitySeen);
 }
 
 test('with the default 5 minutes, a warning shows first, a key press resets the timer, and then it locks', async ({ page }) => {
@@ -65,9 +69,9 @@ test('activity in one tab keeps the other tab unlocked', async ({ context }) => 
 
   await context.clock.runFor(3 * MIN);
   // Activity in the first tab only, seen by the second tab.
-  const seen = nextActivityMessage(second);
+  const seen = await listenForActivity(second);
   await first.keyboard.press('Shift');
-  await seen;
+  await seen();
 
   // 3 more minutes: 6 minutes since the second tab was used, but only 3 since the first.
   await context.clock.runFor(3 * MIN);
