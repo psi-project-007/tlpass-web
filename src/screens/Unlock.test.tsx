@@ -327,6 +327,68 @@ describe('wrong unlock limit (TPASS-175)', () => {
     expect(m.reportUnlockSucceeded).toHaveBeenCalledTimes(1);
   });
 
+  it('sends a reset whose answer was lost again with the same id, so later failures from another tab still count', async () => {
+    const user = await loginAndLock();
+    // A server that applies each reset id once and counts each attempt id once.
+    const applied = new Set<string>();
+    const counted = new Set<string>();
+    let lose = true;
+    m.reportUnlockSucceeded.mockImplementation(async (reset: string) => {
+      if (!applied.has(reset)) {
+        applied.add(reset);
+        counted.clear();
+      }
+      if (lose) {
+        lose = false;
+        throw new Error('answer lost');
+      }
+    });
+    m.reportUnlockFailed.mockImplementation(async (attempt: string) => {
+      counted.add(attempt);
+      return { attemptsLeft: Math.max(0, 5 - counted.size), ended: counted.size >= 5 };
+    });
+    await unlockWith(user, PASSWORD);
+    expect(await screen.findByText('Bank')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Lock' }));
+    // Another tab enters 4 wrong passwords.
+    for (let i = 1; i <= 4; i++) counted.add(`other-tab-${i}`);
+    await unlockWith(user, 'Wrong-5');
+    await waitFor(() => expect(m.signOut).toHaveBeenCalled());
+    const resets = m.reportUnlockSucceeded.mock.calls.map(([id]) => id);
+    expect(resets).toHaveLength(2);
+    expect(resets[0]).toBe(resets[1]);
+  });
+
+  it('sends a separate reset for each right password, in order', async () => {
+    const user = await loginAndLock();
+    const arrivals: Array<() => void> = [];
+    const order: string[] = [];
+    m.reportUnlockSucceeded.mockImplementation(
+      (reset: string) =>
+        new Promise<void>((resolve) => {
+          order.push(`sent ${reset.slice(0, 8)}`);
+          arrivals.push(() => {
+            order.push(`done ${reset.slice(0, 8)}`);
+            resolve();
+          });
+        }),
+    );
+    await unlockWith(user, PASSWORD);
+    expect(await screen.findByText('Bank')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Lock' }));
+    await unlockWith(user, PASSWORD);
+    expect(await screen.findByText('Bank')).toBeInTheDocument();
+    // The second reset waits for the first; it is not folded into it.
+    expect(m.reportUnlockSucceeded).toHaveBeenCalledTimes(1);
+    arrivals[0]();
+    await waitFor(() => expect(m.reportUnlockSucceeded).toHaveBeenCalledTimes(2));
+    arrivals[1]();
+    const [first, second] = m.reportUnlockSucceeded.mock.calls.map(([id]) => id);
+    expect(first).not.toBe(second);
+    await waitFor(() => expect(order).toHaveLength(4));
+    expect(order).toEqual([`sent ${first.slice(0, 8)}`, `done ${first.slice(0, 8)}`, `sent ${second.slice(0, 8)}`, `done ${second.slice(0, 8)}`]);
+  });
+
   it('logs out completely when the server ends the sign-in', async () => {
     const user = await loginAndLock();
     m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 0, ended: true });

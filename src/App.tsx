@@ -367,37 +367,43 @@ export function App() {
    * password has its own id. A report whose answer did not arrive is kept and sent again, with
    * the same id, before the next one; the server counts an id once, so a report that reached
    * it but lost its answer is not counted twice. Until then kept reports count in this page,
-   * so 5 in a row log out even when every call fails. A reset (a right password) goes first:
-   * one that is still on its way is awaited, and one that did not arrive is sent again. The
+   * so 5 in a row log out even when every call fails. A right password resets the count, with
+   * its own id: resets go one at a time, in order, and the server applies an id once, so one sent
+   * again cannot clear wrong passwords counted after it (in another tab). A wrong password waits
+   * for the resets before it, and sends again one that did not arrive. The
    * 5th ends the sign-in: the server deletes its session record and emails the user, and the
    * portal logs out completely, to a login that asks for the password and code again.
    */
   const unlockReports = useRef({
     server: 0,
     pending: [] as string[],
-    resetPending: false,
-    reset: null as Promise<void> | null,
+    /** Resets not yet answered, oldest first; the first may be on its way. */
+    resets: [] as string[],
+    sending: null as Promise<void> | null,
   });
-  /** Sends the reset once: callers share the request that is on its way. */
-  const sendReset = useCallback((): Promise<void> => {
+  /** Sends the resets in order, one at a time; callers share the run that is on its way. */
+  const sendResets = useCallback((): Promise<void> => {
     const r = unlockReports.current;
-    r.reset ??= api
-      .reportUnlockSucceeded()
-      .then(() => {
-        r.resetPending = false;
-      })
-      .finally(() => {
-        r.reset = null;
-      });
-    return r.reset;
+    r.sending ??= (async () => {
+      try {
+        while (r.resets.length > 0) {
+          const id = r.resets[0];
+          await api.reportUnlockSucceeded(id);
+          if (r.resets[0] === id) r.resets.shift();
+        }
+      } finally {
+        r.sending = null;
+      }
+    })();
+    return r.sending;
   }, []);
   const wrongUnlock = async (): Promise<UnlockResult> => {
     const r = unlockReports.current;
     r.pending.push(crypto.randomUUID());
     let ended = false;
     try {
-      if (r.reset) await r.reset.catch(() => undefined);
-      if (r.resetPending) await sendReset();
+      if (r.sending) await r.sending.catch(() => undefined);
+      if (r.resets.length > 0) await sendResets();
       while (r.pending.length > 0 && !ended) {
         const reported = await api.reportUnlockFailed(r.pending[0]);
         r.pending.shift();
@@ -410,7 +416,7 @@ export function App() {
     }
     const attemptsLeft = ended ? 0 : MAX_WRONG_UNLOCKS - r.server - r.pending.length;
     if (attemptsLeft <= 0) {
-      Object.assign(r, { server: 0, pending: [], resetPending: false });
+      Object.assign(r, { server: 0, pending: [], resets: [] });
       await logout(true, '/login?reason=wrong-unlock');
       return { attemptsLeft: 0 };
     }
@@ -429,9 +435,13 @@ export function App() {
       throw err;
     }
     // TLP-018: a right password resets the count, in the background. Failures this page had not
-    // reported are dropped; a reset that does not arrive is sent again before the next failure.
-    Object.assign(unlockReports.current, { server: 0, pending: [], resetPending: true });
-    void sendReset().catch(() => undefined);
+    // reported are dropped. A reset still waiting behind the one on its way is replaced by this
+    // one, which clears the same count; a reset that does not arrive is sent again, with the
+    // same id, before the next failure.
+    const r = unlockReports.current;
+    r.resets = [...(r.sending ? r.resets.slice(0, 1) : []), crypto.randomUUID()];
+    Object.assign(r, { server: 0, pending: [] });
+    void sendResets().catch(() => undefined);
     // Settings changed on another device apply from this unlock on (TLP-015). The unlock itself
     // used the profile in memory; a failed refresh keeps the settings this tab already has.
     void api.getProfile().then(applyProfile, () => undefined);

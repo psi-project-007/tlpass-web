@@ -112,8 +112,11 @@ export const api = {
    */
   reportUnlockFailed: (attempt: string) =>
     request<{ attemptsLeft: number; ended: boolean }>('POST', '/unlock/failed', { attempt }),
-  /** TLP-018: a right master password resets the count. */
-  reportUnlockSucceeded: () => request<void>('POST', '/unlock/succeeded'),
+  /**
+   * TLP-018: a right master password resets the count. reset is this right password's own id,
+   * so a reset sent again (its answer was lost) cannot clear wrong passwords counted after it.
+   */
+  reportUnlockSucceeded: (reset: string) => request<void>('POST', '/unlock/succeeded', { reset }),
   prelogin: (email: string) =>
     request<{ kdf: KdfSettings }>('GET', `/prelogin?email=${encodeURIComponent(email)}`, undefined, false),
   /** TLP-002: checks the emailed code. A wrong, expired or unknown one is 400 invalid_code. */
