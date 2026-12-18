@@ -85,7 +85,7 @@ test('a wrong master password shows an error and reveals no entry', async () => 
   await expect(page.locator('.row')).toHaveCount(0);
   expect(await page.content()).not.toContain(entryName);
   // The password is checked in the browser. Only the wrong attempt is counted (TLP-018,
-  // POST /unlock/failed with no body); no password or key is sent.
+  // POST /unlock/failed with only an attempt id); no password or key is sent.
   expect(sent.map((r) => r.split('\n')[0].replace(/^(\S+) https?:\/\/[^/]+/, '$1 '))).toEqual(['POST /unlock/failed']);
   expect(sent.join('\n')).not.toContain('Wrong-Horse-Battery-42');
 });

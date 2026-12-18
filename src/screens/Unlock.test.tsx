@@ -276,6 +276,57 @@ describe('wrong unlock limit (TPASS-175)', () => {
     expect(order).toEqual(['reset', 'failed']);
   });
 
+  it('sends a report whose answer was lost again with the same id, so the server counts it once', async () => {
+    const user = await loginAndLock();
+    // A server that counts each attempt id once; the answer to the first report is lost.
+    const counted = new Set<string>();
+    let lose = true;
+    m.reportUnlockFailed.mockImplementation(async (attempt: string) => {
+      counted.add(attempt);
+      if (lose) {
+        lose = false;
+        throw new Error('answer lost');
+      }
+      return { attemptsLeft: 5 - counted.size, ended: counted.size >= 5 };
+    });
+    for (let i = 1; i <= 4; i++) {
+      await unlockWith(user, `Wrong-${i}`);
+      const left = 5 - i;
+      expect(await screen.findByText(`Wrong master password. ${left} ${left === 1 ? 'attempt' : 'attempts'} left.`)).toBeInTheDocument();
+    }
+    expect(counted.size).toBe(4);
+    expect(m.signOut).not.toHaveBeenCalled();
+    const ids = m.reportUnlockFailed.mock.calls.map(([id]) => id);
+    expect(ids[0]).toBe(ids[1]);
+    expect(new Set(ids).size).toBe(4);
+  });
+
+  it('waits for a reset that is still on its way before reporting a failure, and sends it once', async () => {
+    const user = await loginAndLock();
+    let arrive!: () => void;
+    const order: string[] = [];
+    m.reportUnlockSucceeded.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          arrive = () => {
+            order.push('reset');
+            resolve();
+          };
+        }),
+    );
+    m.reportUnlockFailed.mockImplementation(async () => (order.push('failed'), { attemptsLeft: 4, ended: false }));
+    await unlockWith(user, PASSWORD);
+    expect(await screen.findByText('Bank')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Lock' }));
+    await unlockWith(user, 'Wrong-1');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(order).toEqual([]);
+    arrive();
+    expect(await screen.findByText('Wrong master password. 4 attempts left.')).toBeInTheDocument();
+    expect(order).toEqual(['reset', 'failed']);
+    expect(m.reportUnlockSucceeded).toHaveBeenCalledTimes(1);
+  });
+
   it('logs out completely when the server ends the sign-in', async () => {
     const user = await loginAndLock();
     m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 0, ended: true });

@@ -363,27 +363,44 @@ export function App() {
   /**
    * TLP-018: a wrong master password is counted on the server (POST /unlock/failed), so a reload
    * does not reset it. The server's count is the count for the whole sign-in: it includes
-   * failures before a reload, and a right password in another tab resets it. Reports that did
-   * not reach it are kept here and sent again with the next wrong password, and a reset that did
-   * not reach it is sent before them; until then they count in this page, so 5 in a row log out
-   * even when every call fails. The 5th ends the sign-in: the server deletes its session record
-   * and emails the user, and the portal logs out completely, to a login that asks for the
-   * password and code again.
+   * failures before a reload, and a right password in another tab resets it. Each wrong
+   * password has its own id. A report whose answer did not arrive is kept and sent again, with
+   * the same id, before the next one; the server counts an id once, so a report that reached
+   * it but lost its answer is not counted twice. Until then kept reports count in this page,
+   * so 5 in a row log out even when every call fails. A reset (a right password) goes first:
+   * one that is still on its way is awaited, and one that did not arrive is sent again. The
+   * 5th ends the sign-in: the server deletes its session record and emails the user, and the
+   * portal logs out completely, to a login that asks for the password and code again.
    */
-  const unlockReports = useRef({ server: 0, pending: 0, resetPending: false });
-  const sendReset = useCallback(async () => {
-    await api.reportUnlockSucceeded();
-    unlockReports.current.resetPending = false;
+  const unlockReports = useRef({
+    server: 0,
+    pending: [] as string[],
+    resetPending: false,
+    reset: null as Promise<void> | null,
+  });
+  /** Sends the reset once: callers share the request that is on its way. */
+  const sendReset = useCallback((): Promise<void> => {
+    const r = unlockReports.current;
+    r.reset ??= api
+      .reportUnlockSucceeded()
+      .then(() => {
+        r.resetPending = false;
+      })
+      .finally(() => {
+        r.reset = null;
+      });
+    return r.reset;
   }, []);
   const wrongUnlock = async (): Promise<UnlockResult> => {
     const r = unlockReports.current;
-    r.pending += 1;
+    r.pending.push(crypto.randomUUID());
     let ended = false;
     try {
+      if (r.reset) await r.reset.catch(() => undefined);
       if (r.resetPending) await sendReset();
-      while (r.pending > 0 && !ended) {
-        const reported = await api.reportUnlockFailed();
-        r.pending -= 1;
+      while (r.pending.length > 0 && !ended) {
+        const reported = await api.reportUnlockFailed(r.pending[0]);
+        r.pending.shift();
         ended = reported.ended;
         r.server = ended ? MAX_WRONG_UNLOCKS : MAX_WRONG_UNLOCKS - reported.attemptsLeft;
       }
@@ -391,9 +408,9 @@ export function App() {
       // A 401 means the sign-in has already ended; the 401 handler logs out.
       if (err instanceof ApiError && err.status === 401) return { attemptsLeft: 0 };
     }
-    const attemptsLeft = ended ? 0 : MAX_WRONG_UNLOCKS - r.server - r.pending;
+    const attemptsLeft = ended ? 0 : MAX_WRONG_UNLOCKS - r.server - r.pending.length;
     if (attemptsLeft <= 0) {
-      unlockReports.current = { server: 0, pending: 0, resetPending: false };
+      Object.assign(r, { server: 0, pending: [], resetPending: false });
       await logout(true, '/login?reason=wrong-unlock');
       return { attemptsLeft: 0 };
     }
@@ -413,7 +430,7 @@ export function App() {
     }
     // TLP-018: a right password resets the count, in the background. Failures this page had not
     // reported are dropped; a reset that does not arrive is sent again before the next failure.
-    unlockReports.current = { server: 0, pending: 0, resetPending: true };
+    Object.assign(unlockReports.current, { server: 0, pending: [], resetPending: true });
     void sendReset().catch(() => undefined);
     // Settings changed on another device apply from this unlock on (TLP-015). The unlock itself
     // used the profile in memory; a failed refresh keeps the settings this tab already has.
