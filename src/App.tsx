@@ -276,6 +276,30 @@ export function App() {
   const lock = useCallback(() => lockTab(true), [lockTab]);
 
   /**
+   * TLP-019: opens this tab with a key another tab shared. The profile is fetched and applied
+   * first, like a password unlock, so this tab uses the account's settings. A lock that arrives
+   * while it loads wins (the key is no longer this one), and a failure locks properly, dropping
+   * the key, so this tab neither answers key requests nor ignores the next shared unlock.
+   */
+  const openSharedKey = useCallback(
+    async (key: CryptoKey) => {
+      vaultStore.open(key);
+      setScreen({ name: 'busy', label: 'Decrypting your vault…' });
+      try {
+        const profile = await api.getProfile();
+        if (vaultStore.key !== key) return;
+        applyProfile(profile);
+        await loadEntries();
+        if (vaultStore.key !== key) return;
+        setScreen({ name: 'vault' });
+      } catch {
+        if (vaultStore.key === key) lockTab(false);
+      }
+    },
+    [setScreen, applyProfile, loadEntries, lockTab],
+  );
+
+  /**
    * Logout (TLP-006): drop the keys and entries, end the sign-in (RevokeToken, DELETE
    * /sessions/current, stored token), tell the other tabs, then load /login in place of this
    * page, so no vault page is left in history and nothing decrypted survives in memory.
@@ -317,9 +341,7 @@ export function App() {
         const key = await requestKey(sub);
         if (!current) return;
         if (key) {
-          vaultStore.open(key);
-          void api.getProfile().then(applyProfile, () => undefined);
-          await openVault().catch(() => setScreen({ name: 'locked' }, { replace: true }));
+          await openSharedKey(key);
           return;
         }
         setScreen({ name: 'locked' }, { replace: true });
@@ -330,7 +352,7 @@ export function App() {
     return () => {
       current = false;
     };
-  }, [setScreen, resumable, startPath, openVault, applyProfile]);
+  }, [setScreen, resumable, startPath, openSharedKey]);
 
   // TLP-019: another tab's lock locks this one; its unlock opens this one with the same key;
   // a new tab's key request is answered while this one is unlocked. Nothing is announced back.
@@ -344,11 +366,10 @@ export function App() {
         onLock: () => lockTab(false),
         onUnlock: (key) => {
           if (screenNameRef.current !== 'locked') return;
-          vaultStore.open(key);
-          void openVault().catch(() => lockTab(false));
+          void openSharedKey(key);
         },
       }),
-    [lockTab, openVault],
+    [lockTab, openSharedKey],
   );
 
   // Another tab logged out: this one ends its own sign-in too, without announcing it again.
