@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CATEGORIES, emptyEntry, hostOf, matches, safeUrl, type Category, type Entry, type EntryData } from '../lib/entries';
+import { CATEGORIES, emptyEntry, hostOf, safeUrl, type Category, type Entry, type EntryData } from '../lib/entries';
 import { EntryForm } from '../components/EntryForm';
 import { Generator } from '../components/Generator';
 import { VaultLayout } from '../vault/Layout';
+import { filterEntries, isSearchShortcut } from '../vault/filter';
 import { splitTrash } from '../vault/load';
+import { useReveal } from '../vault/reveal';
 import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
 
 const CLIPBOARD_CLEAR_MS = 30_000;
@@ -37,7 +39,6 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   const [sort, setSort] = useState<SortOrder>(() => loadSortOrder());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Entry | 'new' | null>(null);
-  const [revealed, setRevealed] = useState(false);
   const [showGenerator, setShowGenerator] = useState(false);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | undefined>(undefined);
@@ -75,10 +76,21 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
     window.clearTimeout(toastTimer.current);
   }, []);
 
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!isSearchShortcut(event)) return;
+      event.preventDefault();
+      searchBox.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const { active, trash: trashed } = useMemo(() => splitTrash(entries), [entries]);
   const visible = useMemo(() => {
-    const pool = view === 'Trash' ? trashed : view === 'All' ? active : active.filter((e) => e.category === view);
-    return sortEntries(pool.filter((e) => matches(e, query)), sort);
+    const pool = view === 'Trash' ? filterEntries(trashed, query, 'All') : filterEntries(active, query, view);
+    return sortEntries(pool, sort);
   }, [view, query, sort, active, trashed]);
   const chooseSort = (order: SortOrder) => {
     setSort(order);
@@ -86,7 +98,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   };
 
   const selected = entries.find((e) => e.id === selectedId) ?? null;
-  useEffect(() => setRevealed(false), [selectedId]);
+  const [revealed, toggleReveal] = useReveal(selectedId);
 
   const counts = (c: View) =>
     c === 'All' ? active.length : c === 'Trash' ? trashed.length : active.filter((e) => e.category === c).length;
@@ -100,7 +112,8 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
         <input
           className="search"
           type="search"
-          placeholder="Search name, website, username or notes"
+          placeholder="Search name, website or username (press /)"
+          ref={searchBox}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Search"
@@ -217,7 +230,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                 <span className="k">Password</span>
                 <span className="v mono" data-testid="entry-password">{revealed ? selected.password : '•'.repeat(12)}</span>
                 <span className="kv-actions">
-                  <button className="secondary btn-sm" onClick={() => setRevealed(!revealed)}>{revealed ? 'Hide' : 'Reveal'}</button>
+                  <button className="secondary btn-sm" onClick={toggleReveal}>{revealed ? 'Hide' : 'Reveal'}</button>
                   <button className="secondary btn-sm" onClick={() => copy(selected.password, 'Password')}>Copy</button>
                 </span>
               </div>
