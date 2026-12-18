@@ -14,7 +14,20 @@ function formatDate(iso: string) {
 export function History({ items, onCopy }: { items: HistoryItem[]; onCopy: (value: string) => void }) {
   const [shown, setShown] = useState<Set<number>>(new Set());
   const timers = useRef(new Map<number, number>());
-  useEffect(() => () => timers.current.forEach((t) => window.clearTimeout(t)), []);
+  // Reveals belong to rows by position, so new history (a password just changed) starts all
+  // hidden: reset in this render, so a new row never shows a password it did not reveal.
+  const [revealedIn, setRevealedIn] = useState(items);
+  if (revealedIn !== items) {
+    setRevealedIn(items);
+    setShown(new Set());
+  }
+  useEffect(() => {
+    const pending = timers.current;
+    return () => {
+      pending.forEach((t) => window.clearTimeout(t));
+      pending.clear();
+    };
+  }, [items]);
   if (!items.length) return null;
   const hide = (i: number) => {
     window.clearTimeout(timers.current.get(i));

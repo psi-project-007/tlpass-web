@@ -18,6 +18,22 @@ const ITEMS = [
 ];
 
 describe('History', () => {
+  it('hides every row again when the history changes (a new password moves the rows down)', () => {
+    vi.useFakeTimers();
+    const { rerender } = render(<History items={ITEMS} onCopy={vi.fn()} />);
+    fireEvent.click(screen.getAllByRole('button', { name: /^Reveal/ })[0]);
+    expect(screen.getAllByTestId('history-password')[0]).toHaveTextContent('Fake-Old-222');
+    const next = [{ password: 'Fake-Old-333', replacedAt: '2026-12-18T10:00:00Z' }, ...ITEMS];
+    rerender(<History items={next} onCopy={vi.fn()} />);
+    expect(screen.getByTestId('password-history')).not.toHaveTextContent('Fake-Old');
+    expect(screen.getAllByRole('button', { name: /^Reveal/ })).toHaveLength(3);
+    // The old 30-second timer is gone too: a new reveal stays for its full 30 seconds.
+    act(() => void vi.advanceTimersByTime(REVEAL_MS - 1000));
+    fireEvent.click(screen.getAllByRole('button', { name: /^Reveal/ })[1]);
+    act(() => void vi.advanceTimersByTime(2000));
+    expect(screen.getAllByTestId('history-password')[1]).toHaveTextContent('Fake-Old-222');
+  });
+
   it('shows each old password hidden, with the date it was replaced (AC1)', () => {
     render(<History items={ITEMS} onCopy={vi.fn()} />);
     const rows = screen.getAllByTestId('history-password');
