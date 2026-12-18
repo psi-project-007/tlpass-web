@@ -2,13 +2,56 @@ import { expect, request, test, type Browser, type Page } from '@playwright/test
 import { freshEmail, logIn, signUpToVault, stubBreachCheck } from './helpers';
 import { captureApiSession } from './seed';
 
-// TPASS-155 (TLP-009): see and end sessions with three browsers on one account. An ended
+// TPASS-155 (TLP-009): see and end sessions with three browsers on one account. On dev, the
+// ended phone's refresh token is exchanged with Cognito and the refreshed token is refused (AC5). An ended
 // browser logs out at its next sync poll (every 60 seconds), so the test waits up to 70 seconds.
 // Fake data only; runs offline and on dev (TLPASS_E2E_URL).
 
 const MAC_CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
 const WINDOWS_FIREFOX = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0';
+
+/** The payload of a JWT, unverified (the test only reads its own token). */
+const claims = (jwt: string) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString());
+
+/** The refresh token the portal keeps in IndexedDB (tlpass/auth) on dev; null offline. */
+async function storedRefreshToken(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () =>
+      new Promise<string | null>((resolve) => {
+        const open = indexedDB.open('tlpass', 1);
+        open.onerror = () => resolve(null);
+        open.onsuccess = () => {
+          const db = open.result;
+          if (!db.objectStoreNames.contains('auth')) return resolve(null);
+          const store = db.transaction('auth', 'readonly').objectStore('auth');
+          const keys = store.getAllKeys();
+          keys.onsuccess = () => {
+            const key = keys.result.map(String).find((k) => k.endsWith('.refreshToken'));
+            if (!key) return resolve(null);
+            const get = store.get(key);
+            get.onsuccess = () => resolve(typeof get.result === 'string' ? get.result : null);
+          };
+        };
+      }),
+  );
+}
+
+/**
+ * AC5 on dev: exchanges an ended sign-in's refresh token with Cognito (REFRESH_TOKEN_AUTH, as the
+ * portal does on a new page) and returns the new ID token. The pool and client come from the old
+ * ID token (iss, aud).
+ */
+async function refreshOnCognito(idToken: string, refreshToken: string): Promise<string> {
+  const { iss, aud } = claims(idToken);
+  const res = await fetch(`${iss.replace(/\/[^/]+$/, '')}/`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-amz-json-1.1', 'x-amz-target': 'AWSCognitoIdentityProviderService.InitiateAuth' },
+    body: JSON.stringify({ AuthFlow: 'REFRESH_TOKEN_AUTH', ClientId: aud, AuthParameters: { REFRESH_TOKEN: refreshToken } }),
+  });
+  expect(res.status, 'Cognito refresh').toBe(200);
+  return (await res.json()).AuthenticationResult.IdToken;
+}
 
 const vaultHeading = (page: Page) => page.getByRole('heading', { name: 'Your vault is empty' });
 const row = (page: Page, text: string) => page.getByTestId('session-row').filter({ hasText: text });
@@ -22,7 +65,7 @@ async function otherBrowser(browser: Browser, userAgent: string, offlineAccounts
   const session = captureApiSession(page, account.email);
   await logIn(page, account.email, account.key, at);
   await expect(vaultHeading(page)).toBeVisible({ timeout: 30_000 });
-  return { context, page, session: await session };
+  return { context, page, session: await session, refreshToken: await storedRefreshToken(page) };
 }
 
 test('lists each browser, ends one and then all others, and an ended browser is logged out and refused', async ({ browser }) => {
@@ -56,6 +99,20 @@ test('lists each browser, ends one and then all others, and an ended browser is 
   await expect(page.getByTestId('session-row')).toHaveCount(2);
   const phoneEndedAt = Date.now();
 
+  // AC5 with a refreshed token (dev): right after the end, before the phone's next poll logs it
+  // out, refresh the phone's sign-in with Cognito. The new ID token has a new jti but the same
+  // origin_jti, and the API refuses it.
+  const phoneBearer = phone.session.headers.authorization?.replace(/^Bearer /, '');
+  if (phoneBearer) {
+    expect(phone.refreshToken, 'refresh token in IndexedDB').toBeTruthy();
+    const refreshed = await refreshOnCognito(phoneBearer, phone.refreshToken!);
+    expect(claims(refreshed).jti).not.toBe(claims(phoneBearer).jti);
+    expect(claims(refreshed).origin_jti).toBe(claims(phoneBearer).origin_jti);
+    const res = await fetch(`${phone.session.base}/items`, { headers: { authorization: `Bearer ${refreshed}` } });
+    expect(res.status, 'GET /items with the refreshed token').toBe(401);
+    expect((await res.json()).error).toBe('session_ended');
+  }
+
   // AC4: end all others, after confirming; this browser stays.
   await page.getByRole('button', { name: 'End all other sessions' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'End sessions' }).click();
@@ -66,8 +123,7 @@ test('lists each browser, ends one and then all others, and an ended browser is 
   await expect(phone.page).toHaveURL(/\/login$/, { timeout: 70_000 - (Date.now() - phoneEndedAt) });
   await expect(pc.page).toHaveURL(/\/login$/, { timeout: 70_000 });
 
-  // AC5: an ended sign-in's token is refused. On dev, a refresh keeps the sign-in's origin_jti,
-  // so refreshed tokens of that sign-in are refused the same way.
+  // AC5: an ended sign-in's original token is refused too (offline this is the only token).
   const api = await request.newContext();
   for (const ended of [phone.session, pc.session]) {
     const res = await api.get(`${ended.base}/items`, { headers: ended.headers });

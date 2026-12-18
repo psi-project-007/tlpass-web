@@ -51,15 +51,25 @@ async function request<T>(method: string, path: string, body?: unknown, signedIn
     cache: 'no-store',
     credentials: 'omit',
   });
+  // TLP-009: a 401 means this sign-in has ended (ended from another device, or expired),
+  // whatever the body is. Logout sends its own token and expects a 401 for an ended session,
+  // so it is left out.
+  if (res.status === 401 && signedIn === true) onUnauthorized();
   const text = await res.text();
-  const json = text ? JSON.parse(text) : undefined;
   if (!res.ok) {
-    // TLP-009: a 401 means this sign-in has ended (ended from another device, or expired).
-    // Logout sends its own token and expects a 401 for an ended session, so it is left out.
-    if (res.status === 401 && signedIn === true) onUnauthorized();
+    const json = parseJson(text);
     throw new ApiError(res.status, json?.error ?? 'error', json);
   }
-  return json as T;
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/** An error body, or undefined when it is empty or not JSON (a gateway's plain-text 401). */
+function parseJson(text: string): { error?: string } | undefined {
+  try {
+    return text ? JSON.parse(text) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 let onUnauthorized: () => void = () => undefined;
