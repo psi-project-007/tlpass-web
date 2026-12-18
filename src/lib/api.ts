@@ -4,11 +4,12 @@ import { auth } from './auth';
 
 export interface Profile {
   kdf: KdfSettings;
-  slots: { master: string; recovery: string };
+  /** GET /profile never returns the recovery slot (TPASS-136). */
+  slots: { master: string };
   settings: { autoLockMinutes: number; lockOnSleep: boolean };
-  recoveryConfirmed: boolean;
-  emailVerified: boolean;
-  createdAt: string;
+  /** True until the recovery key is confirmed: after the first setup and after a new key (TLP-037, TLP-040). */
+  recoveryKeyRequired: boolean;
+  emailVerifiedAt: string;
 }
 
 export type Priority = 'high' | 'medium' | 'low';
@@ -75,6 +76,8 @@ export const api = {
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>
     request<Profile>('POST', '/profile', body),
   confirmRecovery: () => request<void>('POST', '/profile/recovery-confirmed'),
+  /** TLP-040: needs a sign-in with MFA in the last 5 minutes, or 403 reauth_required. */
+  replaceRecoveryKey: (body: { recoverySlot: string; verifier: string }) => request<Profile>('PUT', '/profile/recovery-key', body),
   /** Auto-lock period and lock-on-sleep (TLP-015, TLP-017); other devices read them at their next unlock. */
   updateSettings: (settings: Profile['settings']) => request<Profile['settings']>('PUT', '/profile/settings', settings),
 

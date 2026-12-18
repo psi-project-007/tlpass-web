@@ -5,7 +5,17 @@ import { WordInput, type WordInputState } from '../recovery/WordInput';
 export const LOSS_WARNING =
   'If you lose both your master password and this recovery key, your passwords cannot be recovered. TLPass cannot reset or rebuild them.';
 
-export function RecoveryKeyShow({ words, onNext }: { words: string[]; onNext: () => void }) {
+/** Why the words are shown: the first setup, a setup that was not finished, or a new key (TLP-040). */
+export type RecoveryReason = 'setup' | 'unfinished' | 'replace';
+
+const SUBTITLE: Record<RecoveryReason, string> = {
+  setup: "If you forget your master password, these 12 words are the only way back into your vault. We can't see them and can't show them again.",
+  unfinished:
+    "Your recovery key was not confirmed last time, so here is a new one. Your vault opens after you check it. We can't see these words and can't show them again.",
+  replace: "This is your new recovery key. The old words no longer work. Your vault opens after you check it. We can't show these words again.",
+};
+
+export function RecoveryKeyShow({ words, onNext, reason = 'setup' }: { words: string[]; onNext: () => void; reason?: RecoveryReason }) {
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const text = words.map((w, i) => `${i + 1}. ${w}`).join('\n');
@@ -18,8 +28,8 @@ export function RecoveryKeyShow({ words, onNext }: { words: string[]; onNext: ()
   return (
     <Card
       wide
-      title="Save your recovery key"
-      subtitle="If you forget your master password, these 12 words are the only way back into your vault. We can't see them and can't show them again."
+      title={reason === 'replace' ? 'Save your new recovery key' : 'Save your recovery key'}
+      subtitle={SUBTITLE[reason]}
     >
       <ol className="words" data-testid="recovery-words">
         {words.map((w, i) => (
