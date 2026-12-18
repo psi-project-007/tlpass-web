@@ -58,3 +58,32 @@ export function backdateCode(email: string): void {
     '--expression-attribute-values', JSON.stringify({ ':e': { S: iso(60_000) }, ':s': { S: iso(120_000) } }),
   ]);
 }
+
+/**
+ * TPASS-141: moves a fake .test account's sign-in lock (lockout.lockedUntil) into the past on
+ * the dev table, the stand-in for waiting 15 minutes (TLP-005 AC4). Same limits as
+ * backdateCode: tlpass-dev and .test addresses only, and it names only PK and lockout.
+ */
+export function backdateLoginLock(email: string): void {
+  if (tableName !== 'tlpass-dev') throw new Error(`refusing to backdate on table ${tableName ?? '(unset)'}: dev only`);
+  const normalized = email.trim().toLowerCase();
+  if (!normalized.endsWith('.test')) throw new Error('refusing to backdate a non-.test address');
+  const hash = createHash('sha256').update(normalized).digest('hex');
+  const aws = (args: string[]) =>
+    execFileSync('aws', ['dynamodb', ...args, '--table-name', tableName, '--output', 'json'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  const prelogin = JSON.parse(
+    aws(['get-item', '--consistent-read', '--key', JSON.stringify({ PK: { S: `EMAIL#${hash}` }, SK: { S: 'PRELOGIN' } })]),
+  ) as { Item?: { userId?: { S: string } } };
+  const userId = prelogin.Item?.userId?.S;
+  if (!userId) throw new Error('no sign-up for that address');
+  aws([
+    'update-item',
+    '--key', JSON.stringify({ PK: { S: `USER#${userId}` }, SK: { S: 'PROFILE' } }),
+    '--update-expression', 'SET lockout.lockedUntil = :past',
+    '--condition-expression', 'attribute_exists(PK)',
+    '--expression-attribute-values', JSON.stringify({ ':past': { S: new Date(Date.now() - 1000).toISOString().replace(/\.\d{3}Z$/, 'Z') } }),
+  ]);
+}

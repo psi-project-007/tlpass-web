@@ -47,6 +47,7 @@ vi.mock('@psi-project-007/tlpass-crypto', async (orig) => ({
 }));
 
 const { App, LOGIN_FAILED } = await import('../App');
+const { HUMAN_CHECK } = await import('./AuthScreens');
 const { AuthError } = await import('../lib/auth');
 const { ApiError } = await import('../lib/api');
 
@@ -103,7 +104,7 @@ describe('login screen (TPASS-137)', () => {
     expect(await screen.findByRole('button', { name: 'Lock' })).toBeInTheDocument();
     expect(m.prelogin).toHaveBeenCalledWith(EMAIL);
     expect(m.deriveKeys).toHaveBeenCalledWith(PASSWORD, EMAIL, profile.kdf);
-    expect(m.signIn).toHaveBeenCalledWith(EMAIL, 'A'.repeat(43));
+    expect(m.signIn).toHaveBeenCalledWith(EMAIL, 'A'.repeat(43), undefined);
     expect(m.confirm).toHaveBeenCalledWith('123456');
     expect(m.startSession.mock.invocationCallOrder[0]).toBeLessThan(m.getProfile.mock.invocationCallOrder[0]);
     expect(m.unwrapVaultKey).toHaveBeenCalledWith('wrapped', wrappingKey);
@@ -149,4 +150,74 @@ describe('login screen (TPASS-137)', () => {
       await waitFor(() => expect(m.signOut).toHaveBeenCalled());
     });
   }
+});
+
+describe('human check after a login lock (TPASS-140)', () => {
+  /** A stand-in for Cloudflare's script: each check hands out a new token at once. */
+  let rendered: string[];
+  beforeEach(() => {
+    rendered = [];
+    window.turnstile = {
+      render: vi.fn((_el: HTMLElement, options: Record<string, unknown>) => {
+        const token = `token-${rendered.length + 1}`;
+        rendered.push(token);
+        (options.callback as (t: string) => void)(token);
+        return `widget-${rendered.length}`;
+      }),
+      remove: vi.fn(),
+    };
+  });
+  afterEach(() => {
+    delete window.turnstile;
+  });
+
+  async function retry(user: ReturnType<typeof userEvent.setup>) {
+    await user.type(document.querySelector('input[name=master]')!, PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+  }
+
+  it('shows the check when Cognito asks for one and sends a new token with every attempt', async () => {
+    m.signIn.mockRejectedValueOnce(new AuthError('check')).mockRejectedValueOnce(new AuthError('check'));
+    const user = await logIn();
+    expect(await screen.findByText(HUMAN_CHECK)).toBeInTheDocument();
+    expect(screen.getByTestId('human-check')).toBeInTheDocument();
+    expect(m.signIn).toHaveBeenLastCalledWith(EMAIL, 'A'.repeat(43), undefined);
+    await waitFor(() => expect(rendered).toEqual(['token-1']));
+
+    // Still locked: refused again, and the used token is replaced by a new check.
+    await retry(user);
+    expect(await screen.findByText(HUMAN_CHECK)).toBeInTheDocument();
+    expect(m.signIn).toHaveBeenLastCalledWith(EMAIL, 'A'.repeat(43), 'token-1');
+    await waitFor(() => expect(rendered).toEqual(['token-1', 'token-2']));
+    expect(window.turnstile!.remove).toHaveBeenCalledWith('widget-1');
+
+    // The lock is over: the next attempt with the new token goes on to the code.
+    await retry(user);
+    expect(m.signIn).toHaveBeenLastCalledWith(EMAIL, 'A'.repeat(43), 'token-2');
+    await enterCode(user);
+    expect(await screen.findByRole('button', { name: 'Lock' })).toBeInTheDocument();
+  });
+
+  it('asks to finish the check before an attempt without a token', async () => {
+    m.signIn.mockRejectedValueOnce(new AuthError('check'));
+    const user = await logIn();
+    expect(await screen.findByText(HUMAN_CHECK)).toBeInTheDocument();
+    // From now on a check hands out no token (as when it expires or fails).
+    window.turnstile!.render = vi.fn(() => 'widget-x');
+    const calls = m.signIn.mock.calls.length;
+    // An attempt that fails before Cognito still uses the token up and mounts a new check.
+    m.prelogin.mockRejectedValueOnce(new ApiError(429, 'throttled'));
+    await retry(user);
+    expect(await screen.findByText(LOGIN_FAILED)).toBeInTheDocument();
+    await retry(user);
+    expect(await screen.findByText('Complete the human check first.')).toBeInTheDocument();
+    expect(m.signIn.mock.calls.length).toBe(calls);
+  });
+
+  it('keeps the one general message for a wrong password (no check)', async () => {
+    m.signIn.mockRejectedValueOnce(new AuthError('credentials'));
+    await logIn();
+    await expectLoginFailed();
+    expect(screen.queryByTestId('human-check')).toBeNull();
+  });
 });

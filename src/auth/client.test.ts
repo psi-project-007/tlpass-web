@@ -76,6 +76,27 @@ describe('AuthClient', () => {
     await expect(client.signIn(email, authHash)).rejects.toMatchObject({ code: 'other' });
   });
 
+  it('sends a human check token to the pre-authentication trigger in ClientMetadata (TPASS-140)', async () => {
+    amplify.signIn.mockResolvedValue({ isSignedIn: false, nextStep: { signInStep: 'CONFIRM_SIGN_IN_WITH_TOTP_CODE' } });
+    await client.signIn(email, authHash, 'XXXX.DUMMY.TOKEN.XXXX');
+    expect(amplify.signIn).toHaveBeenCalledWith({
+      username: email,
+      password: authHash,
+      options: { authFlowType: 'USER_SRP_AUTH', clientMetadata: { turnstile: 'XXXX.DUMMY.TOKEN.XXXX' } },
+    });
+  });
+
+  it('maps the trigger asking for a human check to check, and other trigger errors to other (TPASS-140)', async () => {
+    amplify.signIn.mockRejectedValue(
+      Object.assign(new Error('PreAuthentication failed with error human_check_required.'), { name: 'UserLambdaValidationException' }),
+    );
+    await expect(client.signIn(email, authHash)).rejects.toMatchObject({ code: 'check' });
+    amplify.signIn.mockRejectedValue(
+      Object.assign(new Error('PreAuthentication failed with error Task timed out.'), { name: 'UserLambdaValidationException' }),
+    );
+    await expect(client.signIn(email, authHash)).rejects.toMatchObject({ code: 'other' });
+  });
+
   it('maps a wrong password to credentials', async () => {
     amplify.signIn.mockRejectedValue(named('NotAuthorizedException'));
     await expect(client.signIn(email, authHash)).rejects.toMatchObject({ code: 'credentials' });

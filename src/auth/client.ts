@@ -16,7 +16,11 @@ const KEY_PREFIX = 'CognitoIdentityServiceProvider';
 /** What Cognito asks for after SRP accepts the Auth Hash. MFA is always required in TLPass. */
 export type NextStep = { step: 'totpSetup' } | { step: 'totpCode' } | { step: 'done' };
 
-export type AuthErrorCode = 'credentials' | 'code' | 'exists' | 'expired' | 'other';
+/** 'check': the pre-authentication trigger asks for a human check (TLP-005), during a lock or after it. */
+export type AuthErrorCode = 'credentials' | 'code' | 'exists' | 'expired' | 'check' | 'other';
+
+/** The error the pre-authentication trigger refuses with (tlpass-api triggers.HumanCheckRequired). */
+export const HUMAN_CHECK_REQUIRED = 'human_check_required';
 
 export class AuthError extends Error {
   constructor(public readonly code: AuthErrorCode, message?: string) {
@@ -50,6 +54,10 @@ export function mapError(err: unknown): AuthError {
       return new AuthError('code');
     case 'UsernameExistsException':
       return new AuthError('exists');
+    case 'UserLambdaValidationException':
+      // Cognito wraps the trigger's error: "PreAuthentication failed with error human_check_required."
+      if (String((err as { message?: string }).message ?? '').includes(HUMAN_CHECK_REQUIRED)) return new AuthError('check');
+      return new AuthError('other');
     case 'ExpiredCodeException':
     case 'NoSessionFoundException':
     case 'UserUnAuthenticatedException':
@@ -166,13 +174,20 @@ export class AuthClient {
     }
   }
 
-  /** Completes SRP with the Auth Hash and returns the next step: TOTP setup, TOTP code or done. */
-  async signIn(email: string, authHash: string): Promise<NextStep> {
+  /**
+   * Completes SRP with the Auth Hash and returns the next step: TOTP setup, TOTP code or done.
+   * A Turnstile token goes to the pre-authentication trigger in ClientMetadata (TLP-005).
+   */
+  async signIn(email: string, authHash: string, turnstile?: string): Promise<NextStep> {
     this.setup = null;
     try {
       // A previous user may still be signed in on this page; Amplify refuses a second sign-in.
       await amplifySignOut().catch(() => undefined);
-      const out = await amplifySignIn({ username: email, password: authHash, options: { authFlowType: 'USER_SRP_AUTH' } });
+      const out = await amplifySignIn({
+        username: email,
+        password: authHash,
+        options: { authFlowType: 'USER_SRP_AUTH', ...(turnstile ? { clientMetadata: { turnstile } } : {}) },
+      });
       if (out.nextStep.signInStep === 'CONTINUE_SIGN_IN_WITH_TOTP_SETUP') {
         const secret = out.nextStep.totpSetupDetails.sharedSecret;
         this.setup = { secret, uri: totpUri(email, secret) };
