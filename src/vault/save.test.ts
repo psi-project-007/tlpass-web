@@ -2,7 +2,7 @@ import { createVaultKey } from '@psi-project-007/tlpass-crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, type StoredItem } from '../lib/api';
 import { decryptItem, emptyEntry, toRecord, type Entry, type EntryData } from '../lib/entries';
-import { TOUCH_DEBOUNCE_MS, editBase, editedChangedAt, touchDebouncer, touchLastUsed } from './save';
+import { ConflictError, MAX_MERGE_ROUNDS, TOUCH_DEBOUNCE_MS, editBase, saveEdit, savePrunedHistory, touchDebouncer, touchLastUsed } from './save';
 
 // TPASS-195: save 'last used' without conflicts. Fake data only.
 
@@ -95,8 +95,92 @@ describe('editBase', () => {
   });
 });
 
-describe('editedChangedAt', () => {
-  const entry: Entry = { ...DATA, id: 'a', version: 1, lastChangedAt: '2026-12-01T00:00:00Z', updatedAt: '' };
-  it('keeps the date when the password is unchanged', () => expect(editedChangedAt(entry, 'Fake-Pass-1')).toBe('2026-12-01T00:00:00Z'));
-  it('takes a new date (now) when the password changed', () => expect(editedChangedAt(entry, 'Fake-Pass-2')).toBeUndefined());
+// TPASS-198/199/200: an edit saves on its version, and a conflict merges field by field.
+describe('saveEdit', () => {
+  const NOW = new Date('2026-12-18T12:00:00Z');
+  const STAMP = '2026-12-18T12:00:00Z';
+  const setup = async (theirsData?: EntryData, theirsChangedAt = '2026-12-01T00:00:00Z') => {
+    const key = await createVaultKey();
+    const id = crypto.randomUUID();
+    const base = await decryptItem(key, USER, await stored(key, id, DATA, 1, '2026-12-01T00:00:00Z'));
+    const srv = server(theirsData ? await stored(key, id, theirsData, 2, theirsChangedAt) : await stored(key, id, DATA, 1, '2026-12-01T00:00:00Z'));
+    const choose = vi.fn();
+    const deps = { vaultKey: key, userId: USER, updateItem: srv.updateItem, choose, now: () => NOW };
+    return { key, base, srv, choose, deps };
+  };
+
+  it('keeps lastChangedAt for a notes edit and moves it with a new password, keeping the old one in history', async () => {
+    const { base, deps } = await setup();
+    const notes = await saveEdit(deps, base, { ...base, notes: 'only notes' });
+    expect(notes).toMatchObject({ notes: 'only notes', lastChangedAt: '2026-12-01T00:00:00Z', version: 2 });
+    const pw = await saveEdit(deps, notes, { ...notes, password: 'Fake-Pass-2' });
+    expect(pw).toMatchObject({ password: 'Fake-Pass-2', lastChangedAt: STAMP, history: [{ password: 'Fake-Pass-1', replacedAt: STAMP }] });
+  });
+
+  it('merges different fields without asking and saves on the other copy\'s version', async () => {
+    const { base, srv, choose, deps } = await setup({ ...DATA, username: 'theirs@example.test' });
+    const saved = await saveEdit(deps, base, { ...base, notes: 'mine' });
+    expect(choose).not.toHaveBeenCalled();
+    expect(srv.updateItem.mock.calls.map((c) => c[0].version)).toEqual([1, 2]);
+    expect(saved).toMatchObject({ notes: 'mine', username: 'theirs@example.test', version: 3 });
+  });
+
+  it('asks only about the field changed on both sides, and the unpicked password goes to history', async () => {
+    const { base, choose, deps } = await setup({ ...DATA, password: 'Fake-Theirs', username: 'theirs@example.test' }, '2026-12-17T00:00:00Z');
+    choose.mockResolvedValue({ password: 'theirs' });
+    const saved = await saveEdit(deps, base, { ...base, password: 'Fake-Mine' });
+    expect(choose).toHaveBeenCalledWith([{ field: 'password', mine: 'Fake-Mine', theirs: 'Fake-Theirs' }]);
+    expect(saved.password).toBe('Fake-Theirs');
+    expect(saved.username).toBe('theirs@example.test');
+    expect(saved.lastChangedAt).toBe('2026-12-17T00:00:00Z');
+    expect(saved.history?.map((h) => h.password)).toEqual(['Fake-Mine', 'Fake-Pass-1']);
+  });
+
+  it('merges again when another save lands while the person picks', async () => {
+    const { key, base, srv, choose, deps } = await setup({ ...DATA, notes: 'theirs 1' });
+    choose.mockImplementationOnce(async () => {
+      // A third save from the other device arrives while the merge screen is open.
+      const now = srv.current();
+      const next = await stored(key, base.id, { ...DATA, notes: 'theirs 1', name: 'Renamed' }, now.version, now.lastChangedAt);
+      await srv.updateItem({ ...next, version: now.version });
+      return { notes: 'mine' };
+    });
+    const saved = await saveEdit(deps, base, { ...base, notes: 'mine' });
+    expect(choose).toHaveBeenCalledOnce();
+    expect(saved).toMatchObject({ notes: 'mine', name: 'Renamed', version: 4 });
+  });
+
+  it('saves nothing when the person cancels the merge screen', async () => {
+    const { base, srv, choose, deps } = await setup({ ...DATA, notes: 'theirs' });
+    choose.mockResolvedValue(null);
+    await expect(saveEdit(deps, base, { ...base, notes: 'mine' })).rejects.toBeInstanceOf(ConflictError);
+    expect(srv.updateItem).toHaveBeenCalledOnce();
+    expect(srv.current().version).toBe(2);
+  });
+
+  it('gives up after a bounded number of rounds', async () => {
+    const { key, base, deps } = await setup();
+    let v = 1;
+    const updateItem = vi.fn(async () => {
+      v += 1;
+      throw new ApiError(409, 'version_conflict', { item: await stored(key, base.id, { ...DATA, notes: `other ${v}` }, v, '2026-12-01T00:00:00Z') });
+    });
+    await expect(saveEdit({ ...deps, updateItem, choose: async () => ({ notes: 'mine' }) }, base, { ...base, notes: 'mine' })).rejects.toBeInstanceOf(ConflictError);
+    expect(updateItem).toHaveBeenCalledTimes(MAX_MERGE_ROUNDS);
+  });
+});
+
+describe('savePrunedHistory', () => {
+  it('saves back only entries with an expired history item, with their own version and lastChangedAt (TPASS-205 AC2)', async () => {
+    const key = await createVaultKey();
+    const id = crypto.randomUUID();
+    const stale = { ...DATA, history: [{ password: 'Fake-Old', replacedAt: '2026-11-01T00:00:00Z' }, { password: 'Fake-Kept', replacedAt: '2026-12-10T00:00:00Z' }] };
+    const entry = await decryptItem(key, USER, await stored(key, id, stale, 5, '2026-12-10T00:00:00Z'));
+    const fresh = await decryptItem(key, USER, await stored(key, crypto.randomUUID(), DATA, 1, '2026-12-01T00:00:00Z'));
+    const srv = server(await stored(key, id, stale, 5, '2026-12-10T00:00:00Z'));
+    const saved = await savePrunedHistory({ vaultKey: key, userId: USER, updateItem: srv.updateItem }, [entry, fresh], new Date('2026-12-18T00:00:00Z'));
+    expect(srv.updateItem).toHaveBeenCalledOnce();
+    expect(srv.updateItem.mock.calls[0][0]).toMatchObject({ version: 5, lastChangedAt: '2026-12-10T00:00:00Z' });
+    expect(saved[0].history).toEqual([{ password: 'Fake-Kept', replacedAt: '2026-12-10T00:00:00Z' }]);
+  });
 });

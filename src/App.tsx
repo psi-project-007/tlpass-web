@@ -8,7 +8,7 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
-import { ConflictError, editBase, editedChangedAt, touchDebouncer, touchLastUsed } from './vault/save';
+import { ConflictError, editBase, saveEdit, savePrunedHistory, touchDebouncer, touchLastUsed } from './vault/save';
 import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
@@ -122,6 +122,12 @@ export function App() {
     if (!key) return;
     const { entries } = await decryptAll(key, userId.current, await api.listItems());
     vaultStore.setEntries(key, () => entries);
+    // Old passwords past 30 days leave the history on unlock (TPASS-205), saved in the background.
+    void savePrunedHistory({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, entries).then((saved) => {
+      if (!saved.length || vaultStore.key !== key) return;
+      const byId = new Map(saved.map((e) => [e.id, e]));
+      vaultStore.setEntries(key, (all) => all.map((e) => (byId.get(e.id)?.version ?? 0) > e.version ? byId.get(e.id)! : e));
+    });
   }, []);
 
   const openVault = useCallback(async () => {
@@ -341,9 +347,9 @@ export function App() {
     try {
       await fn();
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ConflictError || (err instanceof ApiError && err.status === 409)) {
         await loadEntries();
-        throw new ConflictError();
+        throw err instanceof ConflictError ? err : new ConflictError();
       }
       if (err instanceof AuthError) {
         await logout();
@@ -361,14 +367,16 @@ export function App() {
 
   const actions: VaultActions = {
     add: (data) => conflictAware(() => save(crypto.randomUUID(), data)),
-    update: (entry, data) =>
+    update: (entry, data, choose) =>
       conflictAware(async () => {
         // A 'last used' save from a copy in this tab is not a conflict with this edit.
         await pendingTouch.current.get(entry.id);
         const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id);
         const { version, lastUsedAt } = editBase(entry, latest);
         const withUse = lastUsedAt ? { ...data, lastUsedAt } : data;
-        await save(entry.id, withUse, version, editedChangedAt(entry, data.password));
+        const key = vaultStore.key!;
+        const saved = await saveEdit({ vaultKey: key, userId: userId.current, updateItem: api.updateItem, choose }, entry, withUse, version);
+        vaultStore.setEntries(key, (all) => all.map((e) => (e.id === saved.id ? saved : e)));
       }),
     trash: (entry) => conflictAware(() => replace(api.trashItem(entry.id))),
     restore: (entry) => conflictAware(() => replace(api.restoreItem(entry.id))),
