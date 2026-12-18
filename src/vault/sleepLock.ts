@@ -63,7 +63,10 @@ export function startSleepLock(onLock: () => void, env: SleepEnv = browser()): (
     const t = env.now();
     const gap = t - last;
     last = t;
-    if (gap > (env.hidden() ? HIDDEN_SLEEP_GAP_MS : SLEEP_GAP_MS)) return fire();
+    // The gap since the last beat was (partly) hidden if the tab is hidden now or was hidden at
+    // that beat: on return the tab is already visible, but its last gap ran on slowed timers.
+    const wasHidden = env.hidden() || hiddenSince !== null;
+    if (gap > (wasHidden ? HIDDEN_SLEEP_GAP_MS : SLEEP_GAP_MS)) return fire();
     if (env.hidden()) {
       if (hiddenSince === null) {
         hiddenSince = t;
