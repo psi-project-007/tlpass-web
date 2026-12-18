@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Entry } from '../lib/entries';
-import { cursorAfterLoad, mergeChanges, startPolling, SYNC_INTERVAL_MS } from './sync';
+import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling, SYNC_INTERVAL_MS } from './sync';
 
 // TPASS-213. Fake data only.
 const entry = (id: string, version: number, updatedAt: string, over: Partial<Entry> = {}): Entry => ({
@@ -33,6 +33,25 @@ describe('mergeChanges', () => {
   it('returns the same list when nothing changed', () => {
     const list = [entry('a', 1, '2026-12-09T10:00:00Z')];
     expect(mergeChanges(list, [])).toBe(list);
+  });
+});
+
+describe('answers to this tab\'s own changes (web #40 review)', () => {
+  it('a late save answer does not undo a newer version a poll merged meanwhile', () => {
+    // This tab saved version 2; another device saved version 3, and a poll merged it first.
+    const polled = [entry('a', 3, '2026-12-09T10:02:00Z', { name: 'Fake a from the other device' })];
+    const out = mergeChanges(polled, [entry('a', 2, '2026-12-09T10:01:00Z', { name: 'Fake a saved here' })]);
+    expect(out[0].name).toBe('Fake a from the other device');
+    expect(mergeChanges([entry('a', 1, '2026-12-09T10:00:00Z')], [entry('a', 2, '2026-12-09T10:01:00Z')])[0].version).toBe(2);
+  });
+
+  it('a late Trash or restore answer replaces only an older or equal version and adds nothing', () => {
+    const list = [entry('a', 4, '2026-12-09T10:02:00Z'), entry('b', 1, '2026-12-09T10:00:00Z')];
+    const late = replaceIfNewer(list, entry('a', 3, '2026-12-09T10:01:00Z', { deletedAt: '2026-12-09T10:01:00Z' }));
+    expect(late[0].deletedAt).toBeUndefined();
+    const fresh = replaceIfNewer(list, entry('b', 2, '2026-12-09T10:03:00Z', { deletedAt: '2026-12-09T10:03:00Z' }));
+    expect(fresh[1].deletedAt).toBe('2026-12-09T10:03:00Z');
+    expect(replaceIfNewer(list, entry('gone', 9, '2026-12-09T10:03:00Z')).map((e) => e.id)).toEqual(['a', 'b']);
   });
 });
 
