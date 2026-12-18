@@ -4,7 +4,7 @@ import type { Entry } from '../lib/entries';
 export const SYNC_INTERVAL_MS = 60_000;
 
 /** How far before the newest loaded change the first poll starts, to catch saves in flight. */
-export const LOAD_OVERLAP_MS = 2_000;
+export const LOAD_OVERLAP_MS = 5_000;
 
 /**
  * The sync cursor after a full load: the newest server updatedAt among the loaded records, less
