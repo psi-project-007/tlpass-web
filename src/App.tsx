@@ -14,6 +14,7 @@ import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { useSleepLock } from './vault/sleepLock';
+import { announceUnlock, listenToTabs, requestKey } from './vault/tabs';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
 
@@ -263,12 +264,40 @@ export function App() {
    * vault views, and show /unlock in place of /vault. The session stays, so unlock needs only
    * the master password. Other tabs hear about it on the tlpass channel.
    */
-  const lock = useCallback(() => {
-    wrappingKey.current = null;
-    vaultStore.lock();
-    setScreen({ name: 'locked' }, { replace: true });
-    announceLock();
-  }, [setScreen]);
+  const lockTab = useCallback(
+    (announce: boolean) => {
+      wrappingKey.current = null;
+      vaultStore.lock();
+      setScreen({ name: 'locked' }, { replace: true });
+      if (announce) announceLock();
+    },
+    [setScreen],
+  );
+  const lock = useCallback(() => lockTab(true), [lockTab]);
+
+  /**
+   * TLP-019: opens this tab with a key another tab shared. The profile is fetched and applied
+   * first, like a password unlock, so this tab uses the account's settings. A lock that arrives
+   * while it loads wins (the key is no longer this one), and a failure locks properly, dropping
+   * the key, so this tab neither answers key requests nor ignores the next shared unlock.
+   */
+  const openSharedKey = useCallback(
+    async (key: CryptoKey) => {
+      vaultStore.open(key);
+      setScreen({ name: 'busy', label: 'Decrypting your vault…' });
+      try {
+        const profile = await api.getProfile();
+        if (vaultStore.key !== key) return;
+        applyProfile(profile);
+        await loadEntries();
+        if (vaultStore.key !== key) return;
+        setScreen({ name: 'vault' });
+      } catch {
+        if (vaultStore.key === key) lockTab(false);
+      }
+    },
+    [setScreen, applyProfile, loadEntries, lockTab],
+  );
 
   /**
    * Logout (TLP-006): drop the keys and entries, end the sign-in (RevokeToken, DELETE
@@ -308,6 +337,13 @@ export function App() {
       if (mail && sub) {
         userId.current = sub;
         setEmail(mail);
+        // Another tab that is unlocked shares its key (TLP-019); else the unlock screen.
+        const key = await requestKey(sub);
+        if (!current) return;
+        if (key) {
+          await openSharedKey(key);
+          return;
+        }
         setScreen({ name: 'locked' }, { replace: true });
       } else {
         setScreen(PUBLIC[startPath] ?? { name: 'login' }, { replace: true });
@@ -316,7 +352,25 @@ export function App() {
     return () => {
       current = false;
     };
-  }, [setScreen, resumable, startPath]);
+  }, [setScreen, resumable, startPath, openSharedKey]);
+
+  // TLP-019: another tab's lock locks this one; its unlock opens this one with the same key;
+  // a new tab's key request is answered while this one is unlocked. Nothing is announced back.
+  const screenNameRef = useRef(screen.name);
+  screenNameRef.current = screen.name;
+  useEffect(
+    () =>
+      listenToTabs({
+        userId: () => userId.current,
+        key: () => vaultStore.key,
+        onLock: () => lockTab(false),
+        onUnlock: (key) => {
+          if (screenNameRef.current !== 'locked') return;
+          void openSharedKey(key);
+        },
+      }),
+    [lockTab, openSharedKey],
+  );
 
   // Another tab logged out: this one ends its own sign-in too, without announcing it again.
   useEffect(() => onLogoutElsewhere(() => void logout(false)), [logout]);
@@ -345,6 +399,7 @@ export function App() {
     // Settings changed on another device apply from this unlock on (TLP-015). The unlock itself
     // used the profile in memory; a failed refresh keeps the settings this tab already has.
     void api.getProfile().then(applyProfile, () => undefined);
+    if (vaultStore.key) announceUnlock(userId.current, vaultStore.key);
     try {
       await openVault();
     } catch {
