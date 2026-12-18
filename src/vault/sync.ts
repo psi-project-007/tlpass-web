@@ -24,15 +24,17 @@ export function cursorAfterLoad(items: { updatedAt: string }[]): string {
 /**
  * Merges changed entries into the list by id. A change replaces the entry only when its version
  * is at least the one held, so an older answer never undoes a newer save from this tab. Trash
- * moves come with the entry (deletedAt), so they move it in or out of the list.
+ * moves come with the entry (deletedAt), so they move it in or out of the list. Entries deleted
+ * for good on another device (gone) leave the list whatever their version.
  */
-export function mergeChanges(entries: Entry[], changed: Entry[]): Entry[] {
-  if (!changed.length) return entries;
+export function mergeChanges(entries: Entry[], changed: Entry[], gone: string[] = []): Entry[] {
+  if (!changed.length && !gone.length) return entries;
   const byId = new Map(entries.map((e) => [e.id, e]));
   for (const c of changed) {
     const cur = byId.get(c.id);
     if (!cur || c.version >= cur.version) byId.set(c.id, c);
   }
+  for (const id of gone) byId.delete(id);
   return [...byId.values()];
 }
 

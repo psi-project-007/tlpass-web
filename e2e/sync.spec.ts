@@ -2,7 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { logIn, master, signUpToVault, stubBreachCheck } from './helpers';
 
 // TPASS-214 (TLP-033): sync between two sessions of one account. Fake data only; runs offline
-// and on dev (TLPASS_E2E_URL). It waits for the real 60-second poll, so it takes about 4 minutes.
+// and on dev (TLPASS_E2E_URL). It waits for the real 60-second poll, so it takes about 6 minutes.
 
 /** Counts GET /items calls (full loads and polls) made by a page. */
 function countItemReads(page: Page) {
@@ -34,7 +34,7 @@ async function addEntry(page: Page, name: string) {
 const row = (page: Page, name: string) => page.locator('.row .row-title', { hasText: name });
 
 test('changes reach a second session on refresh, within a minute while open, and never by polling while hidden or locked', async ({ page, browser }) => {
-  test.setTimeout(360_000);
+  test.setTimeout(480_000);
   await stubBreachCheck(page);
   const { email, key } = await signUpToVault(page);
 
@@ -91,5 +91,18 @@ test('changes reach a second session on refresh, within a minute while open, and
   await other.getByRole('button', { name: 'Unlock' }).click();
   await other.getByRole('button', { name: /^All entries/ }).click();
   await expect(row(other, 'Fake Sync Mail edited')).toBeVisible({ timeout: 20_000 });
+
+  // Delete for good in the first session: the entry leaves the second session's Trash at the
+  // next poll, without a Refresh (web #40 review).
+  await other.getByRole('button', { name: /^Trash/ }).click();
+  await page.getByRole('button', { name: /^All entries/ }).click();
+  await page.locator('.row', { hasText: 'Fake Sync Mail edited' }).click();
+  await page.getByRole('button', { name: 'Move to Trash' }).click();
+  await expect(row(other, 'Fake Sync Mail edited')).toBeVisible({ timeout: 70_000 });
+  await page.getByRole('button', { name: /^Trash/ }).click();
+  await page.locator('.row', { hasText: 'Fake Sync Mail edited' }).click();
+  await page.getByRole('button', { name: 'Delete for good' }).click();
+  await expect(page.getByText('Entry deleted for good.')).toBeVisible();
+  await expect(row(other, 'Fake Sync Mail edited')).toHaveCount(0, { timeout: 70_000 });
   await other.context().close();
 });

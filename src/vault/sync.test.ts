@@ -24,6 +24,12 @@ describe('mergeChanges', () => {
     expect(byId.d).toBeTruthy();
   });
 
+  it('drops entries deleted for good on another device, whatever their version (web #40 review)', () => {
+    const list = [entry('a', 1, '2026-12-09T10:00:00Z', { deletedAt: '2026-12-09T10:00:00Z' }), entry('b', 7, '2026-12-09T10:00:00Z')];
+    const out = mergeChanges(list, [entry('c', 1, '2026-12-09T10:03:00Z')], ['a', 'b', 'not-here']);
+    expect(out.map((e) => e.id)).toEqual(['c']);
+  });
+
   it('returns the same list when nothing changed', () => {
     const list = [entry('a', 1, '2026-12-09T10:00:00Z')];
     expect(mergeChanges(list, [])).toBe(list);
