@@ -57,6 +57,20 @@ describe('signed-in calls (TPASS-154)', () => {
     setUnauthorizedHandler(() => undefined);
   });
 
+  it.each([
+    ['plain text', 'Unauthorized', 'text/plain'],
+    ['empty', '', 'text/plain'],
+    ['JSON', '{"message":"Unauthorized"}', 'application/json'],
+  ])('logs out once on a 401 with a %s body', async (_name, body, type) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 401, headers: { 'content-type': type } })));
+    const { api, setUnauthorizedHandler } = await import('./api');
+    const handler = vi.fn();
+    setUnauthorizedHandler(handler);
+    await expect(api.listSessions()).rejects.toMatchObject({ status: 401, code: 'error' });
+    expect(handler).toHaveBeenCalledTimes(1);
+    setUnauthorizedHandler(() => undefined);
+  });
+
   it('does not log out on other errors', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'session_not_found' }), { status: 404 })));
     const { api, setUnauthorizedHandler } = await import('./api');
