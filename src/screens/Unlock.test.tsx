@@ -247,6 +247,35 @@ describe('wrong unlock limit (TPASS-175)', () => {
     expect(m.signOut).not.toHaveBeenCalled();
   });
 
+  it('sends failures that did not reach the server with the next one, so they still count', async () => {
+    const user = await loginAndLock();
+    m.reportUnlockFailed.mockRejectedValue(new Error('offline'));
+    for (let i = 1; i <= 4; i++) await unlockWith(user, `Wrong-${i}`);
+    // Back online: the 4 kept reports go first, then this one, and the server ends the sign-in.
+    let count = 0;
+    m.reportUnlockFailed.mockImplementation(async () => {
+      count += 1;
+      return { attemptsLeft: Math.max(0, 5 - count), ended: count >= 5 };
+    });
+    await unlockWith(user, 'Wrong-5');
+    await waitFor(() => expect(m.signOut).toHaveBeenCalled());
+    expect(m.reportUnlockFailed).toHaveBeenCalledTimes(4 + 5);
+  });
+
+  it('sends a reset that did not reach the server before the next failure', async () => {
+    const user = await loginAndLock();
+    m.reportUnlockSucceeded.mockRejectedValueOnce(new Error('offline'));
+    await unlockWith(user, PASSWORD);
+    expect(await screen.findByText('Bank')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Lock' }));
+    const order: string[] = [];
+    m.reportUnlockSucceeded.mockImplementation(async () => void order.push('reset'));
+    m.reportUnlockFailed.mockImplementation(async () => (order.push('failed'), { attemptsLeft: 4, ended: false }));
+    await unlockWith(user, 'Wrong-1');
+    expect(await screen.findByText('Wrong master password. 4 attempts left.')).toBeInTheDocument();
+    expect(order).toEqual(['reset', 'failed']);
+  });
+
   it('logs out completely when the server ends the sign-in', async () => {
     const user = await loginAndLock();
     m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 0, ended: true });
