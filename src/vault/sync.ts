@@ -3,14 +3,22 @@ import type { Entry } from '../lib/entries';
 /** How often an unlocked, visible vault asks for changes (TLP-033, decided 2026-10-26). */
 export const SYNC_INTERVAL_MS = 60_000;
 
+/** How far before the newest loaded change the first poll starts, to catch saves in flight. */
+export const LOAD_OVERLAP_MS = 2_000;
+
 /**
- * The newest server updatedAt among these entries: the sync point for GET /items?since=.
- * It comes from the server's records, never the device clock, and lives only in memory.
+ * The sync cursor after a full load: the newest server updatedAt among the loaded records, less
+ * LOAD_OVERLAP_MS, so a save stamped just before the load but stored after it still comes on
+ * the next poll (merging by version makes a repeat harmless). An empty vault starts at the
+ * epoch. It comes from the server's records, never the device clock, and lives only in memory.
+ * After that only GET /items?since= moves the cursor, never a save, trash or restore in this
+ * tab, so a change from another device before a local save is not skipped.
  */
-export function latestUpdatedAt(entries: Entry[]): string {
+export function cursorAfterLoad(items: { updatedAt: string }[]): string {
   let latest = '';
-  for (const e of entries) if (e.updatedAt > latest) latest = e.updatedAt;
-  return latest;
+  for (const it of items) if (it.updatedAt > latest) latest = it.updatedAt;
+  if (!latest) return new Date(0).toISOString();
+  return new Date(Date.parse(latest) - LOAD_OVERLAP_MS).toISOString();
 }
 
 /**

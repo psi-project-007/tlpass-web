@@ -13,7 +13,7 @@ import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
-import { latestUpdatedAt, mergeChanges, startPolling } from './vault/sync';
+import { cursorAfterLoad, mergeChanges, startPolling } from './vault/sync';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
 
@@ -144,11 +144,15 @@ export function App() {
     void api.getProfile().then(applyProfile, () => undefined);
   };
 
+  /** Where the next sync poll starts (TLP-033); set by a full load and moved only by polls. */
+  const syncCursor = useRef('');
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
     if (!key) return;
-    const { entries } = await decryptAll(key, userId.current, await api.listItems());
+    const items = await api.listItems();
+    const { entries } = await decryptAll(key, userId.current, items);
     vaultStore.setEntries(key, () => entries);
+    syncCursor.current = cursorAfterLoad(items);
   }, []);
 
   const openVault = useCallback(async () => {
@@ -427,17 +431,19 @@ export function App() {
 
   /**
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
-   * again, fetch the entries changed since the newest server updatedAt held in memory and merge
-   * them in. Unlock already does a full load, and so does Refresh. A 401 ends the sign-in.
+   * again, fetch the entries changed after the sync cursor and merge them in. Unlock already does
+   * a full load, and so does Refresh; they set the cursor. An empty vault polls from the epoch,
+   * the same way. A 401 ends the sign-in.
    */
   const syncNow = useCallback(async () => {
     const key = vaultStore.key;
     if (!key) return;
-    const since = latestUpdatedAt(vaultStore.getSnapshot().entries);
-    if (!since) return loadEntries();
     let items;
     try {
-      items = await api.listChangedItems(since);
+      if (!syncCursor.current) await loadEntries();
+      const changes = await api.listChangedItems(syncCursor.current);
+      items = changes.items;
+      if (vaultStore.key === key) syncCursor.current = changes.cursor;
     } catch (err) {
       if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
       throw err;
