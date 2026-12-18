@@ -39,6 +39,15 @@ export function mergeChanges(entries: Entry[], changed: Entry[], gone: string[] 
 }
 
 /**
+ * Puts the server's answer to a Trash move or restore over the entry it answers, only when that
+ * version is at least the one held: a poll may have merged a newer version while the request
+ * was on its way, and it would not come again. An entry no longer in the list stays out.
+ */
+export function replaceIfNewer(entries: Entry[], answer: Entry): Entry[] {
+  return entries.map((e) => (e.id === answer.id && answer.version >= e.version ? answer : e));
+}
+
+/**
  * Calls poll every SYNC_INTERVAL_MS while the page is visible, and at once when it becomes
  * visible again. Nothing runs while it is hidden; the caller starts this only while unlocked and
  * stops it on lock. Polls never overlap. Returns the stop function.

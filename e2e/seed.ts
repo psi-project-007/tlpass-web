@@ -1,7 +1,8 @@
 import { deriveMasterKey, encryptEntry, splitKeys, unwrapVaultKey, type KdfSettings } from '@psi-project-007/tlpass-crypto';
 import { createHash } from 'node:crypto';
 import type { Page, Request } from '@playwright/test';
-import { master } from './helpers';
+import { expect } from '@playwright/test';
+import { master, signUpToVault } from './helpers';
 
 /** What the test needs to call the API as the signed-in user: the base URL and the auth headers the portal sends. */
 export interface ApiSession {
@@ -146,4 +147,25 @@ export async function seedEntries(s: ApiSession, vaultKey: CryptoKey, entries: F
     }
   };
   await Promise.all(Array.from({ length: parallel }, worker));
+}
+
+/**
+ * Signs up a fresh account and opens its vault with these entries: the first `posted` through
+ * POST /items, the rest encrypted the same way and served in the GET /items response.
+ */
+export async function vaultWithEntries(page: Page, entries: FakeEntry[], posted = 10): Promise<ApiSession> {
+  const { email } = await signUpToVault(page);
+  const session = captureApiSession(page, email);
+  await page.getByRole('button', { name: 'Lock' }).click();
+  await page.locator('input[name=master]').fill(master);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  const api = await session;
+  const vaultKey = await vaultKeyFor(api, email);
+  await seedEntries(api, vaultKey, entries.slice(0, posted));
+  await serveExtraItems(page, await encryptedRecords(api, vaultKey, entries.slice(posted)));
+  await page.getByRole('button', { name: 'Lock' }).click();
+  await page.locator('input[name=master]').fill(master);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await expect(page.locator('.nav', { hasText: 'All entries' }).locator('.count')).toHaveText(String(entries.length), { timeout: 20_000 });
+  return api;
 }

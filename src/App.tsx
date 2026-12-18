@@ -13,7 +13,7 @@ import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
-import { cursorAfterLoad, mergeChanges, startPolling } from './vault/sync';
+import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling } from './vault/sync';
 import { SessionsScreen } from './vault/Sessions';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
@@ -377,7 +377,9 @@ export function App() {
     const body = await toRecord(key, userId.current, id, data, lastChangedAt);
     const stored = version === undefined ? await api.createItem(body) : await api.updateItem({ ...body, version });
     const entry = await decryptItem(key, userId.current, stored);
-    vaultStore.setEntries(key, (all) => [...all.filter((e) => e.id !== id), entry]);
+    // By version, like a poll: a newer version a poll merged while this save was on its way
+    // stays (TLP-033); the poll has moved the cursor past it, so it would not come again.
+    vaultStore.setEntries(key, (all) => mergeChanges(all, [entry]));
   };
 
   const conflictAware = async (fn: () => Promise<void>) => {
@@ -403,7 +405,7 @@ export function App() {
     const item = await stored;
     const key = vaultStore.key!;
     const entry = await decryptItem(key, userId.current, item);
-    vaultStore.setEntries(key, (all) => all.map((e) => (e.id === entry.id ? entry : e)));
+    vaultStore.setEntries(key, (all) => replaceIfNewer(all, entry));
   };
 
   const actions: VaultActions = {
@@ -424,7 +426,18 @@ export function App() {
         await api.emptyTrash();
         vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => !e.deletedAt));
       }),
-    reload: loadEntries,
+    // Refresh: a failure is reported on screen; one that means the sign-in has ended logs out.
+    reload: async () => {
+      try {
+        await loadEntries();
+      } catch (err) {
+        if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) {
+          await logout();
+          return;
+        }
+        throw new Error('Could not refresh. Check your connection and try again.');
+      }
+    },
     lock,
     openSettings: () => setScreen({ name: 'settings' }),
     logout: () => void logout(),
