@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyEntry, type Entry } from '../lib/entries';
 import { Vault, type VaultActions } from './Vault';
@@ -57,9 +58,90 @@ describe('entry list', () => {
     expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('changed');
   });
 
+  it('reports a failed Refresh on screen (web #40 review)', async () => {
+    const a = actions();
+    a.reload = vi.fn(async () => {
+      throw new Error('Could not refresh. Check your connection and try again.');
+    });
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={a} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Could not refresh. Check your connection and try again.')).toBeInTheDocument();
+    expect(a.reload).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a guide to add the first entry when the vault is empty', () => {
     render(<Vault email="demo@example.test" entries={[]} actions={actions()} />);
     expect(screen.getByRole('heading', { name: 'Your vault is empty' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Add your first entry' })).toBeTruthy();
+  });
+});
+
+describe('search box', () => {
+  it("gets focus from '/' unless another field is in use, and filters with the category", () => {
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={actions()} />);
+    const search = screen.getByLabelText('Search');
+    fireEvent.keyDown(window, { key: '/' });
+    expect(document.activeElement).toBe(search);
+
+    const sort = screen.getByLabelText('Sort by');
+    sort.focus();
+    fireEvent.keyDown(sort, { key: '/' });
+    expect(document.activeElement).toBe(sort);
+
+    fireEvent.change(search, { target: { value: 'fake' } });
+    expect(rows()).toHaveLength(2);
+    fireEvent.click(screen.getByRole('button', { name: /^Banking/ }));
+    expect(rows().map((r) => r.querySelector('.row-title')!.textContent)).toEqual(['Bank of Fakes']);
+  });
+});
+
+describe('entry view', () => {
+  afterEach(() => vi.useRealTimers());
+  const open = (name: string) => fireEvent.click(screen.getByText(name, { selector: '.row-title' }));
+  const detail = () => screen.getByTestId('entry-detail');
+
+  it('shows every field with the password hidden and out of the DOM', () => {
+    const { container } = render(<Vault email="demo@example.test" entries={ENTRIES} actions={actions()} />);
+    open('Fake Mail');
+    for (const text of ['Fake Mail', 'Email', 'mail.example.test', 'demo@example.test']) expect(detail().textContent).toContain(text);
+    expect(screen.getByTestId('entry-password').textContent).toBe('•'.repeat(12));
+    expect(container.innerHTML.includes('Secret-Mail-111')).toBe(false);
+  });
+
+  it('reveals on one click and hides on the next', () => {
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={actions()} />);
+    open('Fake Mail');
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal' }));
+    expect(screen.getByTestId('entry-password').textContent).toBe('Secret-Mail-111');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide' }));
+    expect(screen.getByTestId('entry-password').textContent).toBe('•'.repeat(12));
+  });
+
+  it('hides again after 30 seconds', () => {
+    vi.useFakeTimers();
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={actions()} />);
+    open('Fake Mail');
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal' }));
+    act(() => vi.advanceTimersByTime(29_999));
+    expect(screen.getByTestId('entry-password').textContent).toBe('Secret-Mail-111');
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByTestId('entry-password').textContent).toBe('•'.repeat(12));
+  });
+
+  it('hides when I leave the entry', () => {
+    const { container } = render(<Vault email="demo@example.test" entries={ENTRIES} actions={actions()} />);
+    open('Fake Mail');
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal' }));
+    open('Bank of Fakes');
+    open('Fake Mail');
+    expect(screen.getByTestId('entry-password').textContent).toBe('•'.repeat(12));
+    expect(container.innerHTML.includes('Secret-Mail-111')).toBe(false);
+  });
+
+  it("shows 'Password last changed' as a date", () => {
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={actions()} />);
+    open('Bank of Fakes');
+    const date = new Date('2026-12-09T00:00:00Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    expect(detail().textContent).toContain(`Password last changed ${date}`);
   });
 });
