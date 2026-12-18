@@ -132,9 +132,21 @@ export const api = {
     } while (token);
     return all;
   },
-  /** Entries changed at or after a server updatedAt, Trash included (TLP-033 sync). */
-  listChangedItems: (since: string) =>
-    request<{ items: StoredItem[] }>('GET', `/items?since=${encodeURIComponent(since)}`).then((r) => r.items),
+  /**
+   * Entries changed strictly after a server sync cursor, Trash included (TLP-033 sync), every
+   * page, and the cursor for the next poll. An API without cursors keeps since.
+   */
+  listChangedItems: async (since: string): Promise<{ items: StoredItem[]; cursor: string }> => {
+    const items: StoredItem[] = [];
+    let token: string | undefined;
+    for (;;) {
+      const query = `since=${encodeURIComponent(since)}${token ? `&nextToken=${encodeURIComponent(token)}` : ''}`;
+      const page = await request<{ items: StoredItem[]; nextToken?: string; cursor?: string }>('GET', `/items?${query}`);
+      items.push(...page.items);
+      token = page.nextToken;
+      if (!token) return { items, cursor: page.cursor ?? since };
+    }
+  },
   createItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt'>) =>
     request<StoredItem>('POST', '/items', item),
   updateItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt' | 'version'>) =>

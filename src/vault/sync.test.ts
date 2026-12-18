@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Entry } from '../lib/entries';
-import { latestUpdatedAt, mergeChanges, startPolling, SYNC_INTERVAL_MS } from './sync';
+import { cursorAfterLoad, mergeChanges, startPolling, SYNC_INTERVAL_MS } from './sync';
 
 // TPASS-213. Fake data only.
 const entry = (id: string, version: number, updatedAt: string, over: Partial<Entry> = {}): Entry => ({
@@ -22,13 +22,22 @@ describe('mergeChanges', () => {
     expect(byId.b.version).toBe(3);
     expect(byId.c.deletedAt).toBe('2026-12-09T10:02:00Z');
     expect(byId.d).toBeTruthy();
-    expect(latestUpdatedAt(out)).toBe('2026-12-09T10:03:00Z');
   });
 
   it('returns the same list when nothing changed', () => {
     const list = [entry('a', 1, '2026-12-09T10:00:00Z')];
     expect(mergeChanges(list, [])).toBe(list);
-    expect(latestUpdatedAt([])).toBe('');
+  });
+});
+
+describe('cursorAfterLoad', () => {
+  it('starts 2 seconds before the newest loaded change, in either time layout', () => {
+    expect(cursorAfterLoad([{ updatedAt: '2026-12-09T10:00:00Z' }, { updatedAt: '2026-12-09T10:00:05.300000Z' }])).toBe('2026-12-09T10:00:03.300Z');
+    expect(cursorAfterLoad([{ updatedAt: '2026-12-09T10:00:05Z' }])).toBe('2026-12-09T10:00:03.000Z');
+  });
+
+  it('starts an empty vault at the epoch, so its polls use the same since path', () => {
+    expect(cursorAfterLoad([])).toBe('1970-01-01T00:00:00.000Z');
   });
 });
 
