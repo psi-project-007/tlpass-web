@@ -10,7 +10,7 @@ import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
-import { Unlock } from './screens/Unlock';
+import { Unlock, type UnlockResult } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { latestUpdatedAt, mergeChanges, startPolling } from './vault/sync';
@@ -38,6 +38,17 @@ type Screen =
  * vault that will not open all look the same, so a failure never shows which part was wrong.
  */
 export const LOGIN_FAILED = 'Email, password or code is incorrect.';
+
+/** TLP-018: wrong master passwords in a row on the unlock screen that end the sign-in. */
+export const MAX_WRONG_UNLOCKS = 5;
+/** Shown on /login after that logout (the page loads /login?reason=wrong-unlock). */
+export const WRONG_UNLOCK_LOGOUT = 'Too many wrong master passwords. For your safety you were logged out. Log in again.';
+
+/** The login screen for a fresh page: with the wrong-unlock message after that logout. */
+function loginScreen(): Screen {
+  const reason = new URLSearchParams(window.location.search).get('reason');
+  return reason === 'wrong-unlock' ? { name: 'login', error: WRONG_UNLOCK_LOGOUT } : { name: 'login' };
+}
 
 /** Messages for signup and MFA setup, where the user already knows the email and password. */
 function authMessage(err: unknown): string {
@@ -95,7 +106,7 @@ export function App() {
   }));
   const [screen, setScreenState] = useState<Screen>(() =>
     // Without a session, any URL that needs one asks to log in.
-    resumable ? { name: 'busy', label: 'Opening TLPass…' } : (PUBLIC[startPath] ?? { name: 'login' }),
+    resumable ? { name: 'busy', label: 'Opening TLPass…' } : (startPath === '/login' ? loginScreen() : (PUBLIC[startPath] ?? loginScreen())),
   );
 
   const setScreen = useCallback(
@@ -278,7 +289,12 @@ export function App() {
    * /sessions/current, stored token), tell the other tabs, then load /login in place of this
    * page, so no vault page is left in history and nothing decrypted survives in memory.
    */
-  const logout = useCallback(async (announce = true) => {
+  const loggingOut = useRef(false);
+  const logout = useCallback(async (announce = true, to = '/login') => {
+    // Once per page: this page's own logout broadcast, or a 401 on the way out, must not start
+    // a second one that would load another URL over the first.
+    if (loggingOut.current) return;
+    loggingOut.current = true;
     vaultStore.clear();
     setSettings(null);
     wrappingKey.current = null;
@@ -292,7 +308,7 @@ export function App() {
       clearStoredTokens,
     });
     if (announce) announceLogout();
-    window.location.replace('/login');
+    window.location.replace(to);
   }, []);
 
   // A valid refresh token opens the unlock screen (the vault stays locked: the keys were in the
@@ -313,7 +329,7 @@ export function App() {
         setEmail(mail);
         setScreen({ name: 'locked' }, { replace: true });
       } else {
-        setScreen(PUBLIC[startPath] ?? { name: 'login' }, { replace: true });
+        setScreen(startPath === '/login' ? loginScreen() : (PUBLIC[startPath] ?? loginScreen()), { replace: true });
       }
     })();
     return () => {
@@ -322,14 +338,9 @@ export function App() {
   }, [setScreen, resumable, startPath]);
 
   // TPASS-154: any 401 from a signed-in API call means this sign-in has ended (for example from
-  // the sessions list on another device), so the portal logs out. Once per page.
-  const endedOnce = useRef(false);
+  // the sessions list on another device), so the portal logs out.
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      if (endedOnce.current) return;
-      endedOnce.current = true;
-      void logout();
-    });
+    setUnauthorizedHandler(() => void logout());
     return () => setUnauthorizedHandler(() => undefined);
   }, [logout]);
 
@@ -346,17 +357,45 @@ export function App() {
   }, []);
 
   /**
+   * TLP-018: a wrong master password is counted on the server (POST /unlock/failed), so a reload
+   * does not reset it, and in this page too, so 5 in a row log out even when the call fails.
+   * The 5th ends the sign-in: the server deletes its session record and emails the user, and the
+   * portal logs out completely, to a login that asks for the password and code again.
+   */
+  const wrongUnlocks = useRef(0);
+  const wrongUnlock = async (): Promise<UnlockResult> => {
+    wrongUnlocks.current += 1;
+    let attemptsLeft = MAX_WRONG_UNLOCKS - wrongUnlocks.current;
+    try {
+      const reported = await api.reportUnlockFailed();
+      if (reported.ended) attemptsLeft = 0;
+      else attemptsLeft = Math.min(attemptsLeft, reported.attemptsLeft);
+    } catch (err) {
+      // A 401 means the sign-in has already ended; the 401 handler logs out.
+      if (err instanceof ApiError && err.status === 401) return { attemptsLeft: 0 };
+    }
+    if (attemptsLeft <= 0) {
+      wrongUnlocks.current = 0;
+      await logout(true, '/login?reason=wrong-unlock');
+      return { attemptsLeft: 0 };
+    }
+    return { attemptsLeft };
+  };
+
+  /**
    * Unlock inside the session (TLP-013): master password only, no MFA and no Cognito call.
    * The keys are derived here from the profile kept in memory; nothing is sent.
    */
-  const unlock = async (password: string): Promise<boolean> => {
+  const unlock = async (password: string): Promise<UnlockResult> => {
     try {
       await vaultStore.unlock(password, email, () => api.getProfile());
     } catch (err) {
-      // TLP-018 (TPASS-175) will report the failure with POST /unlock/failed.
-      if (err instanceof WrongPasswordError) return false;
+      if (err instanceof WrongPasswordError) return wrongUnlock();
       throw err;
     }
+    // TLP-018: a right password resets the count, in the background.
+    wrongUnlocks.current = 0;
+    void api.reportUnlockSucceeded().catch(() => undefined);
     // Settings changed on another device apply from this unlock on (TLP-015). The unlock itself
     // used the profile in memory; a failed refresh keeps the settings this tab already has.
     void api.getProfile().then(applyProfile, () => undefined);

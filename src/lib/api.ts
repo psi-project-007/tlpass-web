@@ -93,6 +93,10 @@ export const api = {
   endOneSession: (id: string) => request<void>('DELETE', `/sessions/${encodeURIComponent(id)}`),
   /** Ends every sign-in of this account except this one. */
   endOtherSessions: () => request<{ ended: number }>('DELETE', '/sessions?others=true'),
+  /** TLP-018: counts a wrong master password on the server; the 5th in a row ends this sign-in. */
+  reportUnlockFailed: () => request<{ attemptsLeft: number; ended: boolean }>('POST', '/unlock/failed'),
+  /** TLP-018: a right master password resets the count. */
+  reportUnlockSucceeded: () => request<void>('POST', '/unlock/succeeded'),
   prelogin: (email: string) =>
     request<{ kdf: KdfSettings }>('GET', `/prelogin?email=${encodeURIComponent(email)}`, undefined, false),
   /** TLP-002: checks the emailed code. A wrong, expired or unknown one is 400 invalid_code. */

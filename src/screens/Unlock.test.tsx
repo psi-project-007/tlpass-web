@@ -18,6 +18,9 @@ const m = vi.hoisted(() => ({
   confirm: vi.fn(),
   unwrapVaultKey: vi.fn(),
   decryptItem: vi.fn(),
+  reportUnlockFailed: vi.fn(),
+  reportUnlockSucceeded: vi.fn(),
+  endSession: vi.fn(),
 }));
 
 vi.mock('../lib/auth', () => {
@@ -40,7 +43,15 @@ vi.mock('../lib/api', () => {
   return {
     ApiError,
     setUnauthorizedHandler: () => undefined,
-    api: { prelogin: m.prelogin, startSession: m.startSession, getProfile: m.getProfile, listItems: m.listItems },
+    api: {
+      prelogin: m.prelogin,
+      startSession: m.startSession,
+      getProfile: m.getProfile,
+      listItems: m.listItems,
+      reportUnlockFailed: m.reportUnlockFailed,
+      reportUnlockSucceeded: m.reportUnlockSucceeded,
+      endSession: m.endSession,
+    },
   };
 });
 vi.mock('../lib/keys', () => ({ deriveKeys: m.deriveKeys, createVault: vi.fn() }));
@@ -88,6 +99,11 @@ beforeEach(() => {
   });
   m.listItems.mockResolvedValue([{ id: 'e1' }]);
   m.decryptItem.mockResolvedValue(entry);
+  m.reportUnlockSucceeded.mockResolvedValue(undefined);
+  m.endSession.mockResolvedValue(undefined);
+  m.idToken.mockResolvedValue('token');
+  let left = 5;
+  m.reportUnlockFailed.mockImplementation(async () => ({ attemptsLeft: --left, ended: left === 0 }));
   window.history.replaceState(null, '', '/login');
 });
 afterEach(cleanup);
@@ -155,7 +171,8 @@ describe('unlock screen (TPASS-161)', () => {
   it('a wrong password shows the error, clears the field and leaves the store empty', async () => {
     const user = await loginAndLock();
     await unlockWith(user, 'Wrong-Horse-Battery-42');
-    expect(await screen.findByText('Wrong master password.')).toBeInTheDocument();
+    expect(await screen.findByText('Wrong master password. 4 attempts left.')).toBeInTheDocument();
+    expect(m.reportUnlockFailed).toHaveBeenCalledTimes(1);
     expect(document.querySelector<HTMLInputElement>('input[name=master]')!.value).toBe('');
     expect(vaultStore.key).toBeNull();
     expect(vaultStore.getSnapshot()).toEqual({ locked: true, entries: [] });
@@ -182,5 +199,71 @@ describe('unlock screen (TPASS-161)', () => {
     await waitFor(() => expect(router.path).toBe('/unlock'));
     expect(screen.getByRole('heading', { name: 'Vault locked' })).toBeInTheDocument();
     expect(screen.queryByText('Bank')).toBeNull();
+  });
+});
+
+describe('wrong unlock limit (TPASS-175)', () => {
+  it('a right password reports the success in the background, after the vault opens', async () => {
+    const user = await loginAndLock();
+    await unlockWith(user, PASSWORD);
+    expect(await screen.findByText('Bank')).toBeInTheDocument();
+    expect(m.reportUnlockSucceeded).toHaveBeenCalledTimes(1);
+    expect(m.reportUnlockFailed).not.toHaveBeenCalled();
+  });
+
+  it('shows the attempts the server has left, which a reload cannot reset', async () => {
+    const user = await loginAndLock();
+    // The server already counted 2 on an earlier page.
+    m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 2, ended: false });
+    await unlockWith(user, 'Wrong-1');
+    expect(await screen.findByText('Wrong master password. 2 attempts left.')).toBeInTheDocument();
+    m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 1, ended: false });
+    await unlockWith(user, 'Wrong-2');
+    expect(await screen.findByText('Wrong master password. 1 attempt left.')).toBeInTheDocument();
+  });
+
+  it('logs out completely when the server ends the sign-in', async () => {
+    const user = await loginAndLock();
+    m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 0, ended: true });
+    await unlockWith(user, 'Wrong-5');
+    await waitFor(() => expect(m.signOut).toHaveBeenCalled());
+    expect(vaultStore.getSnapshot()).toEqual({ locked: true, entries: [] });
+    expect(screen.queryByRole('heading', { name: 'Vault locked' })).toBeNull();
+  });
+
+  it('counts in the page too: 5 wrong passwords log out even when the calls fail', async () => {
+    const user = await loginAndLock();
+    m.reportUnlockFailed.mockRejectedValue(new Error('offline'));
+    for (let i = 1; i < 5; i++) {
+      await unlockWith(user, `Wrong-${i}`);
+      const left = 5 - i;
+      expect(await screen.findByText(`Wrong master password. ${left} ${left === 1 ? 'attempt' : 'attempts'} left.`)).toBeInTheDocument();
+    }
+    expect(m.signOut).not.toHaveBeenCalled();
+    await unlockWith(user, 'Wrong-5');
+    await waitFor(() => expect(m.signOut).toHaveBeenCalled());
+  });
+
+  it('a right password resets the page count: 4 wrong, 1 right, 4 wrong stays signed in', async () => {
+    const user = await loginAndLock();
+    m.reportUnlockFailed.mockRejectedValue(new Error('offline'));
+    for (let i = 1; i < 5; i++) await unlockWith(user, `Wrong-${i}`);
+    await unlockWith(user, PASSWORD);
+    expect(await screen.findByText('Bank')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Lock' }));
+    for (let i = 1; i < 5; i++) await unlockWith(user, `Wrong-${i}`);
+    expect(await screen.findByText('Wrong master password. 1 attempt left.')).toBeInTheDocument();
+    expect(m.signOut).not.toHaveBeenCalled();
+  });
+
+  it('the login page after that logout says why', async () => {
+    window.history.replaceState(null, '', '/login?reason=wrong-unlock');
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <App />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(/Too many wrong master passwords/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Email')).toBeInTheDocument();
   });
 });
