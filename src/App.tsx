@@ -13,6 +13,7 @@ import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
+import { useSleepLock } from './vault/sleepLock';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
 
@@ -425,6 +426,8 @@ export function App() {
   const unlocked = screen.name === 'vault' || screen.name === 'settings';
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
+  // TLP-017: lock after the device sleeps or the tab stays hidden for 15 minutes; on by default.
+  useSleepLock(unlocked && (settings?.lockOnSleep ?? true), lock);
 
   /** Saves through PUT /profile/settings, then uses the stored value in this tab at once. */
   const saveSettings = async (next: Profile['settings']) => {
