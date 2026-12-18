@@ -368,18 +368,19 @@ export function App() {
    */
   const wrongUnlocks = useRef(0);
   const wrongUnlock = async (): Promise<UnlockResult> => {
-    wrongUnlocks.current += 1;
-    let attemptsLeft = MAX_WRONG_UNLOCKS - wrongUnlocks.current;
+    let attemptsLeft;
     try {
+      // The server's count is the count for the whole sign-in: it already includes failures
+      // before a reload, and a right password in another tab resets it. The page count follows
+      // it, and only stands in when the call fails.
       const reported = await api.reportUnlockFailed();
-      if (reported.ended) attemptsLeft = 0;
-      else attemptsLeft = Math.min(attemptsLeft, reported.attemptsLeft);
-      // Keep the lower count (failures before a reload), so a later failed call cannot give
-      // back attempts or put off the logout.
+      attemptsLeft = reported.ended ? 0 : reported.attemptsLeft;
       wrongUnlocks.current = MAX_WRONG_UNLOCKS - attemptsLeft;
     } catch (err) {
       // A 401 means the sign-in has already ended; the 401 handler logs out.
       if (err instanceof ApiError && err.status === 401) return { attemptsLeft: 0 };
+      wrongUnlocks.current += 1;
+      attemptsLeft = MAX_WRONG_UNLOCKS - wrongUnlocks.current;
     }
     if (attemptsLeft <= 0) {
       wrongUnlocks.current = 0;

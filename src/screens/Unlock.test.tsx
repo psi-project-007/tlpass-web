@@ -234,6 +234,19 @@ describe('wrong unlock limit (TPASS-175)', () => {
     await waitFor(() => expect(m.signOut).toHaveBeenCalled());
   });
 
+  it('follows a server reset from another tab: 4 wrong here, a right unlock there, then 1 wrong here stays signed in', async () => {
+    const user = await loginAndLock();
+    for (let left = 4; left >= 1; left--) {
+      m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: left, ended: false });
+      await unlockWith(user, `Wrong-${5 - left}`);
+    }
+    // Another tab unlocked with the right password: the server count starts again.
+    m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 4, ended: false });
+    await unlockWith(user, 'Wrong-again');
+    expect(await screen.findByText('Wrong master password. 4 attempts left.')).toBeInTheDocument();
+    expect(m.signOut).not.toHaveBeenCalled();
+  });
+
   it('logs out completely when the server ends the sign-in', async () => {
     const user = await loginAndLock();
     m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 0, ended: true });
