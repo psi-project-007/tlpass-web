@@ -9,7 +9,7 @@ import { Vault, type VaultActions } from './Vault';
 
 const actions = (): VaultActions => ({
   add: vi.fn(), update: vi.fn(), trash: vi.fn(), restore: vi.fn(), remove: vi.fn(),
-  emptyTrash: vi.fn(), reload: vi.fn(), lock: vi.fn(), logout: vi.fn(), openSettings: vi.fn(),
+  emptyTrash: vi.fn(), reload: vi.fn(), lock: vi.fn(), logout: vi.fn(), openSettings: vi.fn(), openImport: vi.fn(),
 });
 
 const entry = (name: string, over: Partial<Entry> = {}): Entry => ({
