@@ -38,8 +38,11 @@ async function request<T>(method: string, path: string, body?: unknown, signedIn
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (signedIn) {
     const token = typeof signedIn === 'string' ? signedIn : await auth.idToken();
-    if (config.offline) headers['x-local-user'] = token.replace(/^offline:/, '');
-    else headers.authorization = `Bearer ${token}`;
+    if (config.offline) {
+      const [user, session] = token.replace(/^offline:/, '').split('#');
+      headers['x-local-user'] = user;
+      if (session) headers['x-local-session'] = session;
+    } else headers.authorization = `Bearer ${token}`;
   }
   const res = await fetch(config.apiUrl + path, {
     method,
@@ -50,8 +53,20 @@ async function request<T>(method: string, path: string, body?: unknown, signedIn
   });
   const text = await res.text();
   const json = text ? JSON.parse(text) : undefined;
-  if (!res.ok) throw new ApiError(res.status, json?.error ?? 'error', json);
+  if (!res.ok) {
+    // TLP-009: a 401 means this sign-in has ended (ended from another device, or expired).
+    // Logout sends its own token and expects a 401 for an ended session, so it is left out.
+    if (res.status === 401 && signedIn === true) onUnauthorized();
+    throw new ApiError(res.status, json?.error ?? 'error', json);
+  }
   return json as T;
+}
+
+let onUnauthorized: () => void = () => undefined;
+
+/** The portal logs out on any 401 from a signed-in API call (TPASS-154). */
+export function setUnauthorizedHandler(handler: () => void): void {
+  onUnauthorized = handler;
 }
 
 /** One sign-in as the sessions list shows it (TLP-009). */
@@ -63,6 +78,8 @@ export interface Session {
   createdAt: string;
   lastActiveAt: string;
   expiresAt: string;
+  /** True on the caller's own sign-in (GET /sessions). */
+  current?: boolean;
 }
 
 export const api = {
@@ -70,6 +87,12 @@ export const api = {
   startSession: () => request<Session>('POST', '/sessions'),
   /** Logout: deletes this sign-in's session record, so its tokens are refused from now on. */
   endSession: (idToken: string) => request<void>('DELETE', '/sessions/current', undefined, idToken),
+  /** The account's active sessions, this one first with current: true (TLP-009). */
+  listSessions: () => request<{ sessions: Session[] }>('GET', '/sessions').then((r) => r.sessions),
+  /** Ends another sign-in: its next API call gets 401 and that browser logs out. */
+  endOneSession: (id: string) => request<void>('DELETE', `/sessions/${encodeURIComponent(id)}`),
+  /** Ends every sign-in of this account except this one. */
+  endOtherSessions: () => request<{ ended: number }>('DELETE', '/sessions?others=true'),
   prelogin: (email: string) =>
     request<{ kdf: KdfSettings }>('GET', `/prelogin?email=${encodeURIComponent(email)}`, undefined, false),
   /** TLP-002: checks the emailed code. A wrong, expired or unknown one is 400 invalid_code. */
