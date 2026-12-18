@@ -24,6 +24,8 @@ export interface StoredItem {
   purgeAt?: string;
   version: number;
   updatedAt: string;
+  /** Only in a sync answer: the entry was deleted for good (Delete for good, Empty Trash). */
+  gone?: boolean;
 }
 
 export class ApiError extends Error {
