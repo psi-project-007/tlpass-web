@@ -31,9 +31,9 @@ describe('mergeChanges', () => {
 });
 
 describe('cursorAfterLoad', () => {
-  it('starts 2 seconds before the newest loaded change, in either time layout', () => {
-    expect(cursorAfterLoad([{ updatedAt: '2026-12-09T10:00:00Z' }, { updatedAt: '2026-12-09T10:00:05.300000Z' }])).toBe('2026-12-09T10:00:03.300Z');
-    expect(cursorAfterLoad([{ updatedAt: '2026-12-09T10:00:05Z' }])).toBe('2026-12-09T10:00:03.000Z');
+  it('starts 5 seconds (the API settle window) before the newest loaded change, in either time layout', () => {
+    expect(cursorAfterLoad([{ updatedAt: '2026-12-09T10:00:00Z' }, { updatedAt: '2026-12-09T10:00:05.300000Z' }])).toBe('2026-12-09T10:00:00.300Z');
+    expect(cursorAfterLoad([{ updatedAt: '2026-12-09T10:00:05Z' }])).toBe('2026-12-09T10:00:00.000Z');
   });
 
   it('starts an empty vault at the epoch, so its polls use the same since path', () => {
