@@ -33,20 +33,45 @@ export function recordRequests(page: Page): { urls: string[]; bodies: string[] }
   return sent;
 }
 
+/** The API the portal under test talks to: cmd/local offline, the dev API with TLPASS_E2E_API. */
+export const apiBase = (process.env.TLPASS_E2E_API ?? 'http://127.0.0.1:8787').replace(/\/$/, '');
+
+/**
+ * The last code sent to a reserved .test address (TLP-002). Real emails are never sent to
+ * .test addresses; the API keeps their code in a test inbox that only dev and cmd/local serve.
+ */
+export async function inboxCode(page: Page, email: string, notBefore?: string): Promise<string> {
+  let code = '';
+  await expect(async () => {
+    const res = await page.request.get(`${apiBase}/test-inbox?email=${encodeURIComponent(email)}`);
+    expect(res.status()).toBe(200);
+    code = ((await res.json()) as { code: string }).code;
+    expect(code).toMatch(/^\d{6}$/);
+    if (notBefore) expect(code).not.toBe(notBefore);
+  }).toPass({ timeout: 20_000 });
+  return code;
+}
+
+/** On "Check your inbox": enters the emailed code and verifies the email. */
+export async function verifyEmail(page: Page, email: string) {
+  await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel('Verification code').fill(await inboxCode(page, email));
+  await page.getByRole('button', { name: 'Verify email' }).click();
+}
+
 export async function fillSignup(page: Page, email: string, password: string, confirm = password) {
   await page.getByLabel('Email').fill(email);
   await page.locator('input[name=master]').fill(password);
   await page.locator('input[name=confirm]').fill(confirm);
 }
 
-/** Signs up a fresh account and passes "Check your inbox", ending on /setup-mfa. */
+/** Signs up a fresh account and verifies its email, ending on /setup-mfa. */
 export async function signUpToMfaSetup(page: Page, email = freshEmail('mfa')): Promise<string> {
   await page.goto('/');
   await page.getByRole('button', { name: 'Create an account' }).click();
   await fillSignup(page, email, master);
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Continue' }).click();
+  await verifyEmail(page, email);
   await expect(page.getByRole('heading', { name: 'Set up two-step login' })).toBeVisible({ timeout: 30_000 });
   await expect(page).toHaveURL(/\/setup-mfa$/);
   return email;
@@ -67,6 +92,11 @@ export function totpCode(key: string, epochMs = Date.now()): string {
 /** Signs up a fresh account, turns on two-step login and saves the recovery key, ending in the empty vault. */
 export async function signUpToVault(page: Page, email = freshEmail('vault')): Promise<{ email: string; key: string }> {
   await signUpToMfaSetup(page, email);
+  return { email, key: await finishSetup(page) };
+}
+
+/** From /setup-mfa: turns on two-step login and saves the recovery key, ending in the empty vault. Returns the TOTP key. */
+export async function finishSetup(page: Page): Promise<string> {
   const key = await readTotpKey(page);
   await page.locator('input[name=code]').fill(totpCode(key));
   await page.getByRole('button', { name: 'Turn on two-step login' }).click();
@@ -80,7 +110,7 @@ export async function signUpToVault(page: Page, email = freshEmail('vault')): Pr
   }
   await page.getByRole('button', { name: 'Open my vault' }).click();
   await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
-  return { email, key };
+  return key;
 }
 
 /** A JS heap snapshot of the page, as text, after a full garbage collection, to look for decrypted values. */

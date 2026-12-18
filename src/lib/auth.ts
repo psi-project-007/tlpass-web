@@ -114,6 +114,13 @@ export class OfflineAuth implements AuthClient {
 
   async signUp(email: string, authHash: string) {
     if (this.accounts()[email]) throw new AuthError('exists');
+    // cmd/local runs the real pre-signup trigger, which sends the code to its test inbox.
+    const res = await fetch(`${config.apiUrl}/local/signup`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    if (!res.ok && res.status !== 409) throw new AuthError('other', `local sign-up failed: ${res.status}`);
     this.save(email, { authHash, mfa: false });
   }
 

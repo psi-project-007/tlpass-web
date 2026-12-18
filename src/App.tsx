@@ -9,7 +9,7 @@ import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
 import { editBase, touchDebouncer, touchLastUsed } from './vault/save';
-import { Busy, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyEmail, Welcome } from './screens/AuthScreens';
+import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
@@ -105,6 +105,8 @@ export function App() {
     [navigate],
   );
   const [email, setEmail] = useState('');
+  /** From the profile: false shows the verify banner in the vault (TLP-002). */
+  const [emailVerified, setEmailVerified] = useState<boolean | null>(null);
   // The Vault Key, decrypted entries and profile live in the in-memory vault store (TLP-013).
   // Locking drops the Vault Key and entries. The wrapping key is held only during sign-in.
   const { entries } = useSyncExternalStore(vaultStore.subscribe, vaultStore.getSnapshot);
@@ -115,7 +117,32 @@ export function App() {
   const applyProfile = useCallback((p: Profile) => {
     vaultStore.setProfile(p);
     setSettings(p.settings);
+    setEmailVerified(Boolean(p.emailVerifiedAt));
   }, []);
+
+  /** TLP-002: checks a code for the given email. A wrong (400), expired (410) and locked
+   *  (429) code each get their own message (TPASS-129 AC2). */
+  const checkCode = async (mail: string, code: string) => {
+    try {
+      await api.verifyEmail(mail, code);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.status === 400) throw new Error(CODE_WRONG);
+        if (err.status === 410) throw new Error(CODE_EXPIRED);
+        if (err.status === 429) throw new Error(CODE_LOCKED);
+      }
+      throw new Error('Could not check the code. Check your connection and try again.');
+    }
+  };
+
+  /** After verifying from the vault: the cached profile says so too, so a later
+   *  applyProfile (saving settings) cannot bring the banner back. */
+  const markVerified = () => {
+    const p = vaultStore.profile;
+    if (p) vaultStore.setProfile({ ...p, emailVerifiedAt: p.emailVerifiedAt || new Date().toISOString() });
+    setEmailVerified(true);
+    void api.getProfile().then(applyProfile, () => undefined);
+  };
 
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
@@ -341,6 +368,10 @@ export function App() {
     try {
       await fn();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && err.code === 'email_unverified') {
+        setEmailVerified(false);
+        throw new Error('Verify your email before saving entries: enter the code from your email at the top of the vault.');
+      }
       if (err instanceof ApiError && err.status === 409) {
         await loadEntries();
         throw new Error('This entry was changed on another device. The latest version is loaded; make your change again.');
@@ -450,7 +481,15 @@ export function App() {
     case 'mfa':
       return <MfaCode onSubmit={screen.submit} onCancel={() => void logout()} />;
     case 'verifyEmail':
-      return <VerifyEmail email={screen.email} onContinue={screen.next} />;
+      return (
+        <VerifyEmail
+          email={screen.email}
+          verify={(code) => checkCode(screen.email, code)}
+          resend={() => api.resendCode(screen.email)}
+          onContinue={screen.next}
+          onLogin={() => setScreen({ name: 'login' })}
+        />
+      );
     case 'recoveryShow':
       return <RecoveryKeyShow words={screen.words} onNext={() => setScreen({ name: 'recoveryConfirm', words: screen.words })} />;
     case 'recoveryConfirm':
@@ -469,6 +508,14 @@ export function App() {
     case 'vault':
       return (
         <>
+          {emailVerified === false && (
+            <VerifyBanner
+              email={email}
+              verify={(code) => checkCode(email, code)}
+              resend={() => api.resendCode(email)}
+              onVerified={markVerified}
+            />
+          )}
           <Vault email={email} entries={entries} actions={actions} />
           {idleWarning}
         </>
