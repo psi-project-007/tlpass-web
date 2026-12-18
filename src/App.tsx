@@ -451,7 +451,8 @@ export function App() {
     else navigate(PATHS[current.name], { replace: true });
   }, [location.pathname, navigate]);
 
-  const unlocked = screen.name === 'vault' || screen.name === 'settings';
+  // The new-recovery-key form keeps the vault open behind it, so it auto-locks like the vault.
+  const unlocked = screen.name === 'vault' || screen.name === 'settings' || screen.name === 'recoveryReauth';
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
 
@@ -462,6 +463,11 @@ export function App() {
    * replace the old ones at once and are shown and checked like the first setup.
    */
   const stepUp = useRef<{ authHash: string; step: SignInStep } | null>(null);
+  // Leaving the form (cancel, auto-lock, logout) abandons a half-done step-up, so a later try
+  // starts a new sign-in instead of answering a challenge that no longer exists.
+  useEffect(() => {
+    if (screen.name !== 'recoveryReauth') stepUp.current = null;
+  }, [screen.name]);
   const replaceRecoveryKey = async (password: string, code: string) => {
     const profile = vaultStore.profile;
     if (!profile) throw new Error('Something went wrong. Try again.');
@@ -561,10 +567,18 @@ export function App() {
       );
     case 'recoveryReauth':
       return (
-        <RecoveryReauth
-          onSubmit={replaceRecoveryKey}
-          onCancel={() => (stepUp.current ? void relogin('Log in again to continue.') : setScreen({ name: 'settings' }))}
-        />
+        <>
+          <RecoveryReauth
+            onSubmit={replaceRecoveryKey}
+            onCancel={() => {
+              const signedOut = stepUp.current !== null;
+              stepUp.current = null;
+              if (signedOut) void relogin('Log in again to continue.');
+              else setScreen({ name: 'settings' });
+            }}
+          />
+          {idleWarning}
+        </>
       );
     case 'locked':
       return <Unlock email={email} onUnlock={unlock} onLogout={() => void logout()} />;
