@@ -222,6 +222,18 @@ describe('wrong unlock limit (TPASS-175)', () => {
     expect(await screen.findByText('Wrong master password. 1 attempt left.')).toBeInTheDocument();
   });
 
+  it('keeps the server\'s lower count when a later call fails', async () => {
+    const user = await loginAndLock();
+    // 3 counted before a reload: the server says 1 left after this one.
+    m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 1, ended: false });
+    await unlockWith(user, 'Wrong-4');
+    expect(await screen.findByText('Wrong master password. 1 attempt left.')).toBeInTheDocument();
+    // The 5th call fails: the page count still logs out.
+    m.reportUnlockFailed.mockRejectedValueOnce(new Error('offline'));
+    await unlockWith(user, 'Wrong-5');
+    await waitFor(() => expect(m.signOut).toHaveBeenCalled());
+  });
+
   it('logs out completely when the server ends the sign-in', async () => {
     const user = await loginAndLock();
     m.reportUnlockFailed.mockResolvedValueOnce({ attemptsLeft: 0, ended: true });

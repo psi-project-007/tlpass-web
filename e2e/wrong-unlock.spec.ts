@@ -1,10 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
-import { freshEmail, logIn, master, signUpToVault, stubBreachCheck } from './helpers';
+import { freshEmail, inboxNotices, logIn, master, signUpToVault, stubBreachCheck } from './helpers';
 
 // TPASS-176 (TLP-018): 5 wrong master passwords in a row on the unlock screen log out completely.
 // The count is kept on the server, so a reload between attempts does not reset it. Fake data
-// only; runs offline and on dev (TLPASS_E2E_URL). The email after the logout is checked in the
-// Brevo log on dev: the test inbox keeps only codes.
+// only; runs offline and on dev (TLPASS_E2E_URL). The logout email to the fake .test address
+// lands in the test inbox (GET /test-inbox notifications), which the test reads (AC4).
 
 const lockedHeading = (page: Page) => page.getByRole('heading', { name: 'Vault locked' });
 
@@ -23,6 +23,7 @@ test('five wrong unlocks log out completely, and a reload between them does not 
   test.setTimeout(180_000);
   await stubBreachCheck(page);
   const account = await signUpToVault(page, freshEmail('wrong-unlock'));
+  const notice = 'TLPass logged you out after wrong master passwords';
   await lock(page);
   await wrongUnlock(page, 1, 'Wrong master password. 4 attempts left.');
   await wrongUnlock(page, 2, 'Wrong master password. 3 attempts left.');
@@ -41,11 +42,15 @@ test('five wrong unlocks log out completely, and a reload between them does not 
   await expect(lockedHeading(page)).toBeVisible({ timeout: 30_000 });
   await wrongUnlock(page, 3, 'Wrong master password. 2 attempts left.');
   await wrongUnlock(page, 4, 'Wrong master password. 1 attempt left.');
+  expect(await inboxNotices(page, account.email)).toEqual([]);
 
   // AC1: the 5th ends at the login page, with the reason.
   await wrongUnlock(page, 5, '');
   await expect(page).toHaveURL(/\/login\?reason=wrong-unlock$/, { timeout: 20_000 });
   await expect(page.getByText('Too many wrong master passwords.')).toBeVisible();
+
+  // AC4: one notice reached the account's (fake) inbox, and none before the 5th.
+  await expect.poll(() => inboxNotices(page, account.email), { timeout: 20_000 }).toEqual([notice]);
 
   // AC3: a full login is needed: master password, then the authenticator code. A reload does
   // not bring back the unlock screen.
@@ -60,7 +65,7 @@ test('five wrong unlocks log out completely, and a reload between them does not 
 test('a right unlock before the 5th resets the count: 4 wrong, 1 right, 4 wrong stays signed in', async ({ page }) => {
   test.setTimeout(180_000);
   await stubBreachCheck(page);
-  await signUpToVault(page, freshEmail('wrong-unlock-reset'));
+  const account = await signUpToVault(page, freshEmail('wrong-unlock-reset'));
   await lock(page);
   for (let i = 1; i <= 4; i++) await wrongUnlock(page, i, `Wrong master password. ${5 - i} ${i === 4 ? 'attempt' : 'attempts'} left.`);
   await page.locator('input[name=master]').fill(master);
@@ -71,4 +76,5 @@ test('a right unlock before the 5th resets the count: 4 wrong, 1 right, 4 wrong 
   for (let i = 1; i <= 4; i++) await wrongUnlock(page, i, `Wrong master password. ${5 - i} ${i === 4 ? 'attempt' : 'attempts'} left.`);
   await expect(page).toHaveURL(/\/unlock$/);
   await expect(lockedHeading(page)).toBeVisible();
+  expect(await inboxNotices(page, account.email)).toEqual([]);
 });

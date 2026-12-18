@@ -370,6 +370,9 @@ export function App() {
       const reported = await api.reportUnlockFailed();
       if (reported.ended) attemptsLeft = 0;
       else attemptsLeft = Math.min(attemptsLeft, reported.attemptsLeft);
+      // Keep the lower count (failures before a reload), so a later failed call cannot give
+      // back attempts or put off the logout.
+      wrongUnlocks.current = MAX_WRONG_UNLOCKS - attemptsLeft;
     } catch (err) {
       // A 401 means the sign-in has already ended; the 401 handler logs out.
       if (err instanceof ApiError && err.status === 401) return { attemptsLeft: 0 };

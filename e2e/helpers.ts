@@ -52,6 +52,17 @@ export async function inboxCode(page: Page, email: string, notBefore?: string): 
   return code;
 }
 
+/**
+ * The subjects of the notices (not codes) sent to a reserved .test address in the last day, such
+ * as the wrong-unlock logout email (TLP-018). Like codes, they go to the test inbox, never email.
+ */
+export async function inboxNotices(page: Page, email: string): Promise<string[]> {
+  const res = await page.request.get(`${apiBase}/test-inbox?email=${encodeURIComponent(email)}`);
+  if (res.status() === 404) return [];
+  expect(res.status()).toBe(200);
+  return ((await res.json()) as { notifications?: string[] }).notifications ?? [];
+}
+
 /** On "Check your inbox": enters the emailed code and verifies the email. */
 export async function verifyEmail(page: Page, email: string) {
   await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible({ timeout: 30_000 });
