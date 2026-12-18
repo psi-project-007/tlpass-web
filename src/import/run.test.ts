@@ -5,7 +5,7 @@ import { BATCH_SIZE, ImportStoppedError, runImport } from './run';
 const entries = (n: number) => Array.from({ length: n }, (_, i) => ({ ...emptyEntry(), name: `Fake ${i}` }));
 
 describe('runImport', () => {
-  it('sends batches paced to about 10 entries a second and reports progress', async () => {
+  it('sends batches paced to about 5 entries a second and reports progress', async () => {
     let clock = 0;
     const waits: number[] = [];
     const batches: number[] = [];
@@ -23,7 +23,7 @@ describe('runImport', () => {
     expect(saved).toBe(25);
     expect(batches).toEqual([BATCH_SIZE, BATCH_SIZE, 5]);
     expect(progress).toEqual([10, 20, 25]);
-    expect(waits).toEqual([1000, 1000]);
+    expect(waits).toEqual([2000, 2000]);
   });
 
   it('stops at a failed batch and says how many were saved before it', async () => {

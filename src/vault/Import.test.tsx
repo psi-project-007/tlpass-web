@@ -108,7 +108,8 @@ describe('import screen', () => {
     expect(screen.getByRole('alert').textContent).toMatch(/Could not read your vault to check for duplicates/);
     expect(screen.queryByTestId('import-count')).toBeNull();
     await pick(CSV);
+    // The earlier alert satisfies pick's wait, so wait for the preview itself.
+    expect((await screen.findByTestId('import-count')).textContent).toBe('1');
     expect(onReadVault).toHaveBeenCalledTimes(2);
-    expect(screen.getByTestId('import-count').textContent).toBe('1');
   });
 });
