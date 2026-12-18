@@ -19,6 +19,11 @@ export interface AuthClient {
   signOut(): Promise<void>;
   /** TLP-016: on a new page, signs in again from the stored refresh token. Returns the email, or null. */
   resume(): Promise<string | null>;
+  /**
+   * TLP-007: the server has set a new Cognito password. Cognito needs nothing more; the
+   * offline build keeps its fake passwords in the browser and updates its copy.
+   */
+  passwordChanged(email: string, authHash: string): Promise<void>;
 }
 
 /** The screens' view of src/auth/client.ts (Amplify v6, SRP). */
@@ -60,6 +65,8 @@ export class CognitoAuth implements AuthClient {
   resume() {
     return this.client.resume();
   }
+
+  async passwordChanged() {}
 }
 
 /** The fixed authenticator key of every offline account (20 bytes, like Cognito's). */
@@ -152,6 +159,11 @@ export class OfflineAuth implements AuthClient {
 
   async signOut() {
     this.current = null;
+  }
+
+  async passwordChanged(email: string, authHash: string) {
+    const account = this.accounts()[email];
+    if (account) this.save(email, { ...account, authHash });
   }
 
   /** The fake login keeps no token between pages, so a new page always asks to log in. */

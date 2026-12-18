@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
 import { ApiError, api, setUnauthorizedHandler, type Profile } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
@@ -10,11 +9,13 @@ import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
+import { MasterPasswordChange } from './screens/MasterPasswordChange';
 import { Unlock, type UnlockResult } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling } from './vault/sync';
 import { SessionsScreen } from './vault/Sessions';
+import { newMasterSlot, openMasterSlot } from './vault/master';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
 
@@ -31,7 +32,8 @@ type Screen =
   | { name: 'locked' }
   | { name: 'vault' }
   | { name: 'settings' }
-  | { name: 'sessions' };
+  | { name: 'sessions' }
+  | { name: 'masterPassword' };
 
 /**
  * The one login message (TLP-004): a wrong email, password or code, a throttled /prelogin or a
@@ -43,11 +45,15 @@ export const LOGIN_FAILED = 'Email, password or code is incorrect.';
 export const MAX_WRONG_UNLOCKS = 5;
 /** Shown on /login after that logout (the page loads /login?reason=wrong-unlock). */
 export const WRONG_UNLOCK_LOGOUT = 'Too many wrong master passwords. For your safety you were logged out. Log in again.';
+/** Shown on /login when the sign-in for a master password change could not finish (TLP-007). */
+export const REAUTH_LOGOUT = 'Log in again to change your master password.';
 
 /** The login screen for a fresh page: with the wrong-unlock message after that logout. */
 function loginScreen(): Screen {
   const reason = new URLSearchParams(window.location.search).get('reason');
-  return reason === 'wrong-unlock' ? { name: 'login', error: WRONG_UNLOCK_LOGOUT } : { name: 'login' };
+  if (reason === 'wrong-unlock') return { name: 'login', error: WRONG_UNLOCK_LOGOUT };
+  if (reason === 'reauth') return { name: 'login', error: REAUTH_LOGOUT };
+  return { name: 'login' };
 }
 
 /** Messages for signup and MFA setup, where the user already knows the email and password. */
@@ -81,6 +87,7 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   vault: '/vault',
   settings: '/settings',
   sessions: '/settings/sessions',
+  masterPassword: '/settings/master-password',
 };
 
 /** Screens that need no state, so they open straight from their URL. */
@@ -194,8 +201,14 @@ export function App() {
       return;
     }
     applyProfile(profile);
-    vaultStore.open(await unwrapVaultKey(profile.slots.master, wk));
+    const opened = await openMasterSlot(profile.slots, wk);
+    vaultStore.open(opened.vaultKey);
     wrappingKey.current = null;
+    if (opened.pending) {
+      // A master password change stopped half-way after Cognito took the new password, which
+      // this login used: its slot becomes the master slot now (TLP-007, TPASS-145).
+      applyProfile(await api.promoteMasterPassword());
+    }
     await openVault();
   }, [openVault, applyProfile]);
 
@@ -536,7 +549,9 @@ export function App() {
     else navigate(PATHS[current.name], { replace: true });
   }, [location.pathname, navigate]);
 
-  const unlocked = screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions';
+  // The master password form keeps the vault open behind it, so it auto-locks like the vault.
+  const unlocked =
+    screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions' || screen.name === 'masterPassword';
 
   /**
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
@@ -565,9 +580,83 @@ export function App() {
     );
     vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone));
   }, [loadEntries, logout]);
-  useEffect(() => (unlocked ? startPolling(syncNow) : undefined), [unlocked, syncNow]);
+  // No polls on the master password form: its step-up ends this sign-in for a moment, and a
+  // poll then would get 401 and log out (TLP-007).
+  const polling = unlocked && screen.name !== 'masterPassword';
+  useEffect(() => (polling ? startPolling(syncNow) : undefined), [polling, syncNow]);
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
+
+  /**
+   * A fresh sign-in with MFA for the master password change (TLP-007): the server needs one
+   * from the last 5 minutes. This sign-in ends and a new one starts with the current password
+   * and the code; a wrong code can be retried with the same challenge. Leaving the form
+   * abandons a half-done step-up.
+   */
+  const stepUp = useRef<{ authHash: string; step: SignInStep } | null>(null);
+  useEffect(() => {
+    if (screen.name !== 'masterPassword') stepUp.current = null;
+  }, [screen.name]);
+  /** Returns false when the sign-in could not go on and the page is logging out. */
+  const freshSignIn = async (authHash: string, code: string): Promise<boolean> => {
+    if (stepUp.current?.authHash !== authHash) {
+      const token = await auth.idToken().catch(() => '');
+      if (token) await api.endSession(token).catch(() => undefined);
+      await auth.signOut();
+      try {
+        stepUp.current = { authHash, step: await auth.signIn(email, authHash) };
+      } catch {
+        stepUp.current = null;
+        await logout(true, '/login?reason=reauth');
+        return false;
+      }
+    }
+    if (stepUp.current.step.kind !== 'mfa') {
+      await logout(true, '/login?reason=reauth');
+      return false;
+    }
+    try {
+      await stepUp.current.step.submit(code);
+    } catch (err) {
+      if (err instanceof AuthError && err.code === 'code') throw new Error('That code did not work. Wait for the next one and try again.');
+      stepUp.current = null;
+      await logout(true, '/login?reason=reauth');
+      return false;
+    }
+    stepUp.current = null;
+    await api.startSession();
+    return true;
+  };
+
+  /**
+   * A new master password from Settings (TLP-007). The new password has passed the rules, the
+   * breach check and the confirmation in the form. The current password is checked here, so a
+   * typo changes nothing; then a fresh sign-in with the MFA code. The Vault Key is wrapped
+   * again under the new password in this browser (entries are not touched) and sent with both
+   * Auth Hashes. Every other sign-in ends; this one stays.
+   */
+  const changeMasterPassword = async (current: string, next: string, code: string) => {
+    const profile = vaultStore.profile;
+    if (!profile) throw new Error('Something went wrong. Try again.');
+    const old = await deriveKeys(current, email, profile.kdf);
+    try {
+      await openMasterSlot({ master: profile.slots.master }, old.wrappingKey);
+    } catch {
+      throw new Error('Your current master password is not right.');
+    }
+    if (!(await freshSignIn(old.authHash, code))) return false;
+    const fresh = await deriveKeys(next, email, profile.kdf);
+    const masterSlot = await newMasterSlot(profile.slots.master, old.wrappingKey, fresh.wrappingKey);
+    let changed: Profile;
+    try {
+      changed = await api.changeMasterPassword({ kdf: profile.kdf, masterSlot, authHash: fresh.authHash, oldAuthHash: old.authHash });
+    } catch {
+      throw new Error('The change did not go through. Your current master password still works; try again.');
+    }
+    await auth.passwordChanged(email, fresh.authHash);
+    applyProfile(changed);
+    return true;
+  };
 
   /** Saves through PUT /profile/settings, then uses the stored value in this tab at once. */
   const saveSettings = async (next: Profile['settings']) => {
@@ -652,8 +741,24 @@ export function App() {
             onSave={saveSettings}
             onBack={() => setScreen({ name: 'vault' })}
             onSessions={() => setScreen({ name: 'sessions' })}
+            onChangeMasterPassword={() => setScreen({ name: 'masterPassword' })}
             onLock={lock}
             onLogout={() => void logout()}
+          />
+          {idleWarning}
+        </>
+      );
+    case 'masterPassword':
+      return (
+        <>
+          <MasterPasswordChange
+            onSubmit={changeMasterPassword}
+            onDone={() => setScreen({ name: 'settings' })}
+            onCancel={() => {
+              // A step-up already started has ended the sign-in the vault was opened with.
+              if (stepUp.current !== null) void logout(true, '/login?reason=reauth');
+              else setScreen({ name: 'settings' });
+            }}
           />
           {idleWarning}
         </>
