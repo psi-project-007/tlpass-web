@@ -534,10 +534,13 @@ export function App() {
       if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
       throw err;
     }
-    const changed = (await Promise.all(items.map((it) => decryptItem(key, userId.current, it).catch(() => null)))).filter(
+    // An entry deleted for good elsewhere comes as {id, gone} with nothing to decrypt.
+    const gone = items.filter((it) => it.gone).map((it) => it.id);
+    const live = items.filter((it) => !it.gone);
+    const changed = (await Promise.all(live.map((it) => decryptItem(key, userId.current, it).catch(() => null)))).filter(
       (e): e is NonNullable<typeof e> => e !== null,
     );
-    vaultStore.setEntries(key, (all) => mergeChanges(all, changed));
+    vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone));
   }, [loadEntries, logout]);
   useEffect(() => (unlocked ? startPolling(syncNow) : undefined), [unlocked, syncNow]);
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
