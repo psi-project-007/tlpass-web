@@ -106,4 +106,24 @@ describe('ForgotPassword', () => {
     await waitFor(() => expect(p.onComplete).toHaveBeenCalledWith(NEXT));
     expect(isBreached).toHaveBeenLastCalledWith(NEXT);
   });
+
+  it('keeps asking for a new code available after a resend, once a minute', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const p = renderFlow();
+      await toKeyStep();
+      click('Send a new code');
+      await screen.findByText(/A new code is on its way/);
+      expect(p.onStart).toHaveBeenCalledTimes(2);
+      const again = () => screen.getByRole('button', { name: /^Send another code/ });
+      expect(again()).toBeDisabled();
+      await vi.advanceTimersByTimeAsync(61_000);
+      await waitFor(() => expect(again()).toBeEnabled());
+      expect(again()).toHaveTextContent('Send another code');
+      fireEvent.click(again());
+      await waitFor(() => expect(p.onStart).toHaveBeenCalledTimes(3));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
