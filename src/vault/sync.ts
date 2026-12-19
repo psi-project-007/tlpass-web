@@ -25,12 +25,21 @@ export function cursorAfterLoad(items: { updatedAt: string }[]): string {
  * Merges changed entries into the list by id. A change replaces the entry only when its version
  * is at least the one held, so an older answer never undoes a newer save from this tab. Trash
  * moves come with the entry (deletedAt), so they move it in or out of the list. Entries deleted
- * for good on another device (gone) leave the list whatever their version.
+ * for good on another device (gone) leave the list whatever their version. An entry in
+ * deletedForGood (every id deleted for good since this unlock) never comes back: a save whose
+ * answer arrives after the poll that removed it would otherwise add it again, and no later poll
+ * would remove it.
  */
-export function mergeChanges(entries: Entry[], changed: Entry[], gone: string[] = []): Entry[] {
+export function mergeChanges(
+  entries: Entry[],
+  changed: Entry[],
+  gone: string[] = [],
+  deletedForGood: ReadonlySet<string> = new Set(),
+): Entry[] {
   if (!changed.length && !gone.length) return entries;
   const byId = new Map(entries.map((e) => [e.id, e]));
   for (const c of changed) {
+    if (deletedForGood.has(c.id)) continue;
     const cur = byId.get(c.id);
     if (!cur || c.version >= cur.version) byId.set(c.id, c);
   }

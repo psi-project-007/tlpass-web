@@ -180,6 +180,15 @@ export function App() {
 
   /** Where the next sync poll starts (TLP-033); set by a full load and moved only by polls. */
   const syncCursor = useRef('');
+  /**
+   * Ids deleted for good since this unlock (here or on another device): a save answer that
+   * arrives after the deletion must not add the entry again. A new vault key starts afresh.
+   */
+  const deleted = useRef<{ key: CryptoKey | null; ids: Set<string> }>({ key: null, ids: new Set() });
+  const deletedForGood = (key: CryptoKey) => {
+    if (deleted.current.key !== key) deleted.current = { key, ids: new Set() };
+    return deleted.current.ids;
+  };
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
     if (!key) return;
@@ -549,7 +558,7 @@ export function App() {
     const entry = await decryptItem(key, userId.current, stored);
     // By version, like a poll: a newer version a poll merged while this save was on its way
     // stays (TLP-033); the poll has moved the cursor past it, so it would not come again.
-    vaultStore.setEntries(key, (all) => mergeChanges(all, [entry]));
+    vaultStore.setEntries(key, (all) => mergeChanges(all, [entry], [], deletedForGood(key)));
   };
 
   const conflictAware = async (fn: () => Promise<void>) => {
@@ -589,12 +598,19 @@ export function App() {
     remove: (entry) =>
       conflictAware(async () => {
         await api.deleteItem(entry.id);
+        deletedForGood(vaultStore.key!).add(entry.id);
         vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => e.id !== entry.id));
       }),
     emptyTrash: () =>
       conflictAware(async () => {
         await api.emptyTrash();
-        vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => !e.deletedAt));
+        const ids = deletedForGood(vaultStore.key!);
+        vaultStore.setEntries(vaultStore.key!, (all) =>
+          all.filter((e) => {
+            if (e.deletedAt) ids.add(e.id);
+            return !e.deletedAt;
+          }),
+        );
       }),
     // Refresh: a failure is reported on screen; one that means the sign-in has ended logs out.
     reload: async () => {
@@ -654,7 +670,9 @@ export function App() {
     const changed = (await Promise.all(live.map((it) => decryptItem(key, userId.current, it).catch(() => null)))).filter(
       (e): e is NonNullable<typeof e> => e !== null,
     );
-    vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone));
+    const ids = deletedForGood(key);
+    for (const id of gone) ids.add(id);
+    vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
   }, [loadEntries, logout]);
   // No polls on the master password form: its step-up ends this sign-in for a moment, and a
   // poll then would get 401 and log out (TLP-007).
