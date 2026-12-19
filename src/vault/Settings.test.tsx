@@ -7,13 +7,14 @@ import { SettingsScreen } from './Settings';
 
 afterEach(cleanup);
 
-function renderSettings(onSave = vi.fn().mockResolvedValue(undefined)) {
+function renderSettings(onSave = vi.fn().mockResolvedValue(undefined), onNewRecoveryKey = vi.fn()) {
   render(
     <SettingsScreen
       email="a@example.com"
       settings={{ autoLockMinutes: 5, lockOnSleep: true }}
       onSave={onSave}
       onChangeMasterPassword={vi.fn()}
+      onNewRecoveryKey={onNewRecoveryKey}
       onBack={vi.fn()}
       onLock={vi.fn()}
       onLogout={vi.fn()}
@@ -23,6 +24,13 @@ function renderSettings(onSave = vi.fn().mockResolvedValue(undefined)) {
 }
 
 describe('SettingsScreen', () => {
+  it('offers a new recovery key (TLP-040)', () => {
+    const onNew = vi.fn();
+    renderSettings(undefined, onNew);
+    fireEvent.click(screen.getByRole('button', { name: 'Create a new recovery key' }));
+    expect(onNew).toHaveBeenCalledOnce();
+  });
+
   it('offers 1, 5, 15, 30 and 60 minutes with the current value selected', () => {
     renderSettings();
     const select = screen.getByRole('combobox', { name: /Lock after inactivity/ }) as HTMLSelectElement;
