@@ -989,8 +989,8 @@ export function App() {
    * typo changes nothing; then a fresh sign-in with the MFA code. The Vault Key is wrapped
    * again under the new password in this browser (entries are not touched) and sent with both
    * Auth Hashes. Every other sign-in ends; this one stays. Resolves to the steps the server
-   * could not finish after the change ("sessions", "email"), or null when the page is logging
-   * out.
+   * could not finish after the change ("sessions", "email"; "unconfirmed" when the answer was
+   * lost and only the stored slot shows the change), or null when the page is logging out.
    */
   const changeMasterPassword = async (current: string, next: string, code: string): Promise<string[] | null> => {
     const profile = vaultStore.profile;
@@ -1019,7 +1019,9 @@ export function App() {
       // pending (Cognito has it, and a login with the new password finishes the change).
       const now = await api.getProfile().catch(() => null);
       if (now?.slots.master === masterSlot) {
-        changed = now;
+        // The slot proves the password change only: whether the other sign-ins ended and the
+        // email went out is unknown.
+        changed = { ...now, incomplete: ['unconfirmed'] };
       } else if (now && now.slots.masterPending !== masterSlot) {
         applyProfile(now);
         throw new Error('The change did not go through. Your current master password still works; try again.');

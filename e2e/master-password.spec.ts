@@ -172,6 +172,9 @@ test('another tab on the account steps aside during the change, and a lost answe
   await submit(page).click();
   await expect(page.getByRole('heading', { name: 'Master password changed' })).toBeVisible({ timeout: 60_000 });
   expect(polled).toBe(true);
+  // Only the stored slot shows the change: the page does not claim the rest happened.
+  await expect(page.getByText(/cannot confirm that other devices were logged out/)).toBeVisible();
+  await expect(page.getByText(/Every other device was logged out/)).toHaveCount(0);
   await page.unroute(/\/profile\/master-password$/);
 
   // This tab is still signed in and unlocked; the second one loaded afresh and asks again.
