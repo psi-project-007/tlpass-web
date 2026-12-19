@@ -186,14 +186,15 @@ export function App() {
   /** Where the next sync poll starts (TLP-033); set by a full load and moved only by polls. */
   const syncCursor = useRef('');
   /**
-   * Ids deleted for good since this unlock (here or on another device): a save answer that
-   * arrives after the deletion must not add the entry again. Kept per vault key in a WeakMap,
-   * so the set never holds the key itself: locking drops the key, and a new key starts afresh.
+   * Ids deleted for good since this unlock (here or on another device), with the highest
+   * version known deleted (Infinity once the id is gone): a save answer that arrives after the
+   * deletion must not add the entry again. Kept per vault key in a WeakMap, so the map never
+   * holds the key itself: locking drops the key, and a new key starts afresh.
    */
-  const deleted = useRef(new WeakMap<CryptoKey, Set<string>>());
+  const deleted = useRef(new WeakMap<CryptoKey, Map<string, number>>());
   const deletedForGood = (key: CryptoKey) => {
     let ids = deleted.current.get(key);
-    if (!ids) deleted.current.set(key, (ids = new Set()));
+    if (!ids) deleted.current.set(key, (ids = new Map()));
     return ids;
   };
   const loadEntries = useCallback(async () => {
@@ -525,8 +526,11 @@ export function App() {
           // Not counted: the server has applied a reset this page did not know of (another
           // device's, or one from before this page loaded). This failure came after it, so it
           // is sent again naming that reset.
+          // The server's count is that reset's, so failures this page counted before it no
+          // longer apply, even if the retry below gets no answer.
           if (++adopted > 3) throw new Error('wrong-unlock reset kept changing');
           r.since = reported.reset ?? '';
+          r.server = MAX_WRONG_UNLOCKS - reported.attemptsLeft;
           continue;
         }
         if (r.pending[0] === id) r.pending.shift();
@@ -631,20 +635,27 @@ export function App() {
     remove: (entry) =>
       conflictAware(async () => {
         await api.deleteItem(entry.id);
-        deletedForGood(vaultStore.key!).add(entry.id);
+        deletedForGood(vaultStore.key!).set(entry.id, Infinity);
         vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => e.id !== entry.id));
       }),
     emptyTrash: () =>
       conflictAware(async () => {
-        // Only the entries in Trash when the request went out are known deleted; one trashed
-        // on another device while the answer was on its way stays until a poll says otherwise.
-        const sent = new Set(vaultStore.getSnapshot().entries.filter((e) => e.deletedAt).map((e) => e.id));
+        // Only the entries in Trash when the request went out are known deleted, and only at the
+        // version seen there: the server skips one restored on another device first (a newer
+        // version), so a poll that brings it back live is merged. One trashed on another device
+        // while the answer was on its way stays until a poll says otherwise.
+        const sent = new Map(
+          vaultStore
+            .getSnapshot()
+            .entries.filter((e) => e.deletedAt)
+            .map((e) => [e.id, e.version] as const),
+        );
         await api.emptyTrash();
         const key = vaultStore.key;
         if (!key) return;
         const ids = deletedForGood(key);
-        for (const id of sent) ids.add(id);
-        vaultStore.setEntries(key, (all) => all.filter((e) => !sent.has(e.id)));
+        for (const [id, version] of sent) ids.set(id, Math.max(ids.get(id) ?? -Infinity, version));
+        vaultStore.setEntries(key, (all) => all.filter((e) => !(sent.has(e.id) && e.version <= sent.get(e.id)!)));
       }),
     // Refresh: a failure is reported on screen; one that means the sign-in has ended logs out.
     reload: async () => {
@@ -705,7 +716,7 @@ export function App() {
       (e): e is NonNullable<typeof e> => e !== null,
     );
     const ids = deletedForGood(key);
-    for (const id of gone) ids.add(id);
+    for (const id of gone) ids.set(id, Infinity);
     vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
   }, [loadEntries, logout]);
   // No polls on the master password form: its step-up ends this sign-in for a moment, and a
