@@ -32,7 +32,7 @@ import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling } from './v
 import { SessionsScreen } from './vault/Sessions';
 import { newMasterSlot, openMasterSlot } from './vault/master';
 import { SettingsScreen } from './vault/Settings';
-import { WrongPasswordError, vaultStore } from './vault/store';
+import { PendingChangeError, WrongPasswordError, vaultStore } from './vault/store';
 
 type Screen =
   | { name: 'welcome' }
@@ -80,12 +80,16 @@ export const REAUTH_LOGOUT = 'Log in again to change your master password.';
 export const CHANGE_UNKNOWN_LOGOUT =
   'We could not confirm whether your master password changed. Log in with your new master password; if it is refused, use your old one.';
 
+/** Shown on /login when an unlock used the new password of a half-done change (TLP-007). */
+export const CHANGE_PENDING_LOGOUT = 'Your master password change is not finished yet. Log in with your new master password to finish it.';
+
 /** The login screen for a fresh page: with the wrong-unlock message after that logout. */
 function loginScreen(): Screen {
   const reason = new URLSearchParams(window.location.search).get('reason');
   if (reason === 'wrong-unlock') return { name: 'login', error: WRONG_UNLOCK_LOGOUT };
   if (reason === 'reauth') return { name: 'login', error: REAUTH_LOGOUT };
   if (reason === 'change-unknown') return { name: 'login', error: CHANGE_UNKNOWN_LOGOUT };
+  if (reason === 'change-pending') return { name: 'login', error: CHANGE_PENDING_LOGOUT };
   return { name: 'login' };
 }
 
@@ -218,12 +222,14 @@ export function App() {
   const syncCursor = useRef('');
   /**
    * Ids deleted for good since this unlock (here or on another device): a save answer that
-   * arrives after the deletion must not add the entry again. A new vault key starts afresh.
+   * arrives after the deletion must not add the entry again. Kept per vault key in a WeakMap,
+   * so the set never holds the key itself: locking drops the key, and a new key starts afresh.
    */
-  const deleted = useRef<{ key: CryptoKey | null; ids: Set<string> }>({ key: null, ids: new Set() });
+  const deleted = useRef(new WeakMap<CryptoKey, Set<string>>());
   const deletedForGood = (key: CryptoKey) => {
-    if (deleted.current.key !== key) deleted.current = { key, ids: new Set() };
-    return deleted.current.ids;
+    let ids = deleted.current.get(key);
+    if (!ids) deleted.current.set(key, (ids = new Set()));
+    return ids;
   };
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
@@ -596,7 +602,10 @@ export function App() {
    * vault views, and show /unlock in place of /vault. The session stays, so unlock needs only
    * the master password. Other tabs hear about it on the tlpass channel.
    */
+  /** Goes up at every lock, so a long operation can tell that the page locked meanwhile. */
+  const locks = useRef(0);
   const lock = useCallback(() => {
+    locks.current += 1;
     wrappingKey.current = null;
     vaultStore.lock();
     setScreen({ name: 'locked' }, { replace: true });
@@ -820,6 +829,11 @@ export function App() {
       await vaultStore.unlock(password, email, () => api.getProfile());
     } catch (err) {
       if (err instanceof WrongPasswordError) return wrongUnlock();
+      if (err instanceof PendingChangeError) {
+        // Not a wrong password: a fresh login promotes the pending slot (afterSignIn).
+        await logout(true, '/login?reason=change-pending');
+        return true;
+      }
       throw err;
     }
     // TLP-018: a right password resets the count, in the background. Failures this page had not
@@ -909,14 +923,15 @@ export function App() {
       }),
     emptyTrash: () =>
       conflictAware(async () => {
+        // Only the entries in Trash when the request went out are known deleted; one trashed
+        // on another device while the answer was on its way stays until a poll says otherwise.
+        const sent = new Set(vaultStore.getSnapshot().entries.filter((e) => e.deletedAt).map((e) => e.id));
         await api.emptyTrash();
-        const ids = deletedForGood(vaultStore.key!);
-        vaultStore.setEntries(vaultStore.key!, (all) =>
-          all.filter((e) => {
-            if (e.deletedAt) ids.add(e.id);
-            return !e.deletedAt;
-          }),
-        );
+        const key = vaultStore.key;
+        if (!key) return;
+        const ids = deletedForGood(key);
+        for (const id of sent) ids.add(id);
+        vaultStore.setEntries(key, (all) => all.filter((e) => !sent.has(e.id)));
       }),
     // Refresh: a failure is reported on screen; one that means the sign-in has ended logs out.
     reload: async () => {
@@ -1056,7 +1071,20 @@ export function App() {
       return false;
     }
     stepUp.current = null;
-    await api.startSession();
+    // The new sign-in needs its session record, or the next request is refused. Tried twice;
+    // without it the page logs out (which also releases the other tabs) instead of leaving
+    // the handover open.
+    const registered = await api
+      .startSession()
+      .catch(() => api.startSession())
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!registered) {
+      await logout(true, '/login?reason=reauth');
+      return false;
+    }
     replacingSignIn.current = false;
     announceHandover('handover-done');
     return true;
@@ -1155,6 +1183,7 @@ export function App() {
    * old ones at once and are shown and checked like the first setup.
    */
   const replaceRecoveryKey = async (password: string, code: string) => {
+    const startLocks = locks.current;
     const profile = vaultStore.profile;
     if (!profile) throw new Error('Something went wrong. Try again.');
     const keys = await deriveKeys(password, email, profile.kdf);
@@ -1169,15 +1198,40 @@ export function App() {
       announceHandover('handover-done');
       await relogin('Log in again to create a new recovery key.');
     });
-    if (!signedIn) return;
+    // The page may have locked (auto-lock) while the sign-in ran: nothing more is done, and no
+    // recovery words are shown on a locked page.
+    if (!signedIn || locks.current !== startLocks) return;
     setScreen({ name: 'busy', label: 'Creating your new recovery key…' });
+    const finishByLogin = () => relogin('Log in again to finish setting up your new recovery key.');
+    let fresh;
     try {
-      const fresh = await newRecoveryKey(profile.slots.master, keys.wrappingKey);
+      fresh = await newRecoveryKey(profile.slots.master, keys.wrappingKey);
       applyProfile(await api.replaceRecoveryKey(fresh.body));
-      setScreen({ name: 'recoveryShow', words: fresh.words, reason: 'replace' });
-    } catch {
-      setScreen({ name: 'settings' });
+    } catch (err) {
+      if (err instanceof ApiError && err.status < 500) {
+        // Refused: the current recovery key still works.
+        setScreen({ name: 'settings' });
+        return;
+      }
+      // No answer: the new key may be stored, which makes the old one useless and the vault
+      // wait for the new one. Only a fresh login (which makes and checks a new key) can finish
+      // that; if the profile shows no change, nothing happened.
+      const now = await api.getProfile().catch(() => null);
+      if (now && !now.recoveryKeyRequired) {
+        applyProfile(now);
+        setScreen({ name: 'settings' });
+      } else {
+        await finishByLogin();
+      }
+      return;
     }
+    if (locks.current !== startLocks) {
+      // Locked while the new key was stored: its words are not shown on a locked page, so the
+      // setup finishes at a fresh login.
+      await finishByLogin();
+      return;
+    }
+    setScreen({ name: 'recoveryShow', words: fresh.words, reason: 'replace' });
   };
 
   /** Saves through PUT /profile/settings, then uses the stored value in this tab at once. */
