@@ -30,6 +30,15 @@ describe('mergeChanges', () => {
     expect(out.map((e) => e.id)).toEqual(['c']);
   });
 
+  it('a late save answer does not bring back an entry deleted for good meanwhile (web #40 review)', () => {
+    const deleted = new Set(['a']);
+    // The poll removed it; then the save's answer arrives.
+    const afterPoll = mergeChanges([entry('a', 1, '2026-12-09T10:00:00Z')], [], ['a'], deleted);
+    expect(afterPoll).toEqual([]);
+    const out = mergeChanges(afterPoll, [entry('a', 2, '2026-12-09T10:01:00Z')], [], deleted);
+    expect(out).toEqual([]);
+  });
+
   it('returns the same list when nothing changed', () => {
     const list = [entry('a', 1, '2026-12-09T10:00:00Z')];
     expect(mergeChanges(list, [])).toBe(list);
