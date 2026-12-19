@@ -129,8 +129,16 @@ export const api = {
    * TLP-018: counts one wrong master password. attempt is this wrong password's own id, so the
    * server counts a report sent again (its answer was lost) only once.
    */
-  reportUnlockFailed: (attempt: string) =>
-    request<{ attemptsLeft: number; ended: boolean }>('POST', '/unlock/failed', { attempt }),
+  /**
+   * TLP-018: one wrong master password. since is the last reset this page knows ('' for none):
+   * a report that a newer reset overtook is not counted, and the answer says stale and gives
+   * the last reset.
+   */
+  reportUnlockFailed: (attempt: string, since: string) =>
+    request<{ attemptsLeft: number; ended: boolean; stale?: boolean; reset?: string }>('POST', '/unlock/failed', {
+      attempt,
+      since,
+    }),
   /**
    * TLP-018: a right master password resets the count. reset is this right password's own id,
    * so a reset sent again (its answer was lost) cannot clear wrong passwords counted after it.

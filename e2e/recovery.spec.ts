@@ -184,3 +184,36 @@ test('5 wrong recovery keys block recovery for an hour and send an email', async
   expect(await inboxNotices(page, email)).toContain('Recovery key paths of your TLPass account are blocked for an hour');
   for (const a of answers) expect(a.body).not.toContain('slot');
 });
+
+test('another tab of this browser steps aside while a recovery completes, so its old sign-in cannot log out the new one', async ({ context }) => {
+  test.setTimeout(180_000);
+  const page = await context.newPage();
+  await stubBreaches(page);
+  const { email, key, words } = await signUpToVault(page);
+  const nextCode = codeTimes();
+  const before = await currentCode(page, email);
+
+  // The same browser recovers the account in a second tab while the first is unlocked.
+  const recovering = await context.newPage();
+  await stubBreaches(recovering);
+  await recovering.goto('/recover');
+  await emailAndKey(recovering, email, words, before);
+  await recovering.locator('input[name=mfa-code]').fill(totpCode(key, await nextCode()));
+  await recovering.getByRole('button', { name: 'Check code' }).click();
+  await expect(recovering.locator('input[name=next]')).toBeVisible({ timeout: 30_000 });
+  await recovering.locator('input[name=next]').fill(NEW_MASTER);
+  await recovering.locator('input[name=confirm]').fill(NEW_MASTER);
+  await recovering.getByRole('button', { name: 'Set new master password' }).click();
+  await expect(recovering.locator('input[name=code]')).toBeVisible({ timeout: 30_000 });
+
+  // The first tab checks for changes now, on the sign-in the recovery ended.
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.waitForTimeout(2_000);
+  await expect(page.getByText('Your sign-in is being renewed in another tab…')).toBeVisible();
+
+  // The new login goes on, and the first tab then loads afresh on it.
+  await recovering.locator('input[name=code]').fill(totpCode(key, await nextCode()));
+  await recovering.getByRole('button', { name: 'Log in' }).click();
+  await expect(recovering.getByRole('heading', { name: 'Save your recovery key' })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('input[name=master]')).toBeVisible({ timeout: 30_000 });
+});
