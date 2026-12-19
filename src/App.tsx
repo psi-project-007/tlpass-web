@@ -517,7 +517,10 @@ export function App() {
    * vault views, and show /unlock in place of /vault. The session stays, so unlock needs only
    * the master password. Other tabs hear about it on the tlpass channel.
    */
+  /** Goes up at every lock, so a long operation can tell that the page locked meanwhile. */
+  const locks = useRef(0);
   const lock = useCallback(() => {
+    locks.current += 1;
     wrappingKey.current = null;
     vaultStore.lock();
     setScreen({ name: 'locked' }, { replace: true });
@@ -1076,6 +1079,7 @@ export function App() {
    * old ones at once and are shown and checked like the first setup.
    */
   const replaceRecoveryKey = async (password: string, code: string) => {
+    const startLocks = locks.current;
     const profile = vaultStore.profile;
     if (!profile) throw new Error('Something went wrong. Try again.');
     const keys = await deriveKeys(password, email, profile.kdf);
@@ -1090,15 +1094,40 @@ export function App() {
       announceHandover('handover-done');
       await relogin('Log in again to create a new recovery key.');
     });
-    if (!signedIn) return;
+    // The page may have locked (auto-lock) while the sign-in ran: nothing more is done, and no
+    // recovery words are shown on a locked page.
+    if (!signedIn || locks.current !== startLocks) return;
     setScreen({ name: 'busy', label: 'Creating your new recovery key…' });
+    const finishByLogin = () => relogin('Log in again to finish setting up your new recovery key.');
+    let fresh;
     try {
-      const fresh = await newRecoveryKey(profile.slots.master, keys.wrappingKey);
+      fresh = await newRecoveryKey(profile.slots.master, keys.wrappingKey);
       applyProfile(await api.replaceRecoveryKey(fresh.body));
-      setScreen({ name: 'recoveryShow', words: fresh.words, reason: 'replace' });
-    } catch {
-      setScreen({ name: 'settings' });
+    } catch (err) {
+      if (err instanceof ApiError && err.status < 500) {
+        // Refused: the current recovery key still works.
+        setScreen({ name: 'settings' });
+        return;
+      }
+      // No answer: the new key may be stored, which makes the old one useless and the vault
+      // wait for the new one. Only a fresh login (which makes and checks a new key) can finish
+      // that; if the profile shows no change, nothing happened.
+      const now = await api.getProfile().catch(() => null);
+      if (now && !now.recoveryKeyRequired) {
+        applyProfile(now);
+        setScreen({ name: 'settings' });
+      } else {
+        await finishByLogin();
+      }
+      return;
     }
+    if (locks.current !== startLocks) {
+      // Locked while the new key was stored: its words are not shown on a locked page, so the
+      // setup finishes at a fresh login.
+      await finishByLogin();
+      return;
+    }
+    setScreen({ name: 'recoveryShow', words: fresh.words, reason: 'replace' });
   };
 
   /** Saves through PUT /profile/settings, then uses the stored value in this tab at once. */
