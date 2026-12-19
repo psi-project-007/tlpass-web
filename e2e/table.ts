@@ -58,3 +58,34 @@ export function backdateCode(email: string): void {
     '--expression-attribute-values', JSON.stringify({ ':e': { S: iso(60_000) }, ':s': { S: iso(120_000) } }),
   ]);
 }
+
+/**
+ * TPASS-160: what is left of an account on the dev table, as counts only: items under
+ * USER#<userId>, and whether the email's EMAIL#<hash> prelogin record exists. With
+ * TLPASS_E2E_USER_POOL set, also whether the Cognito user still exists.
+ */
+export function accountLeftovers(userId: string, email: string): { userItems: number; emailRecord: boolean; cognitoUser?: boolean } {
+  const aws = (args: string[]) =>
+    execFileSync('aws', [...args, '--output', 'json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const count = JSON.parse(
+    aws(['dynamodb', 'query', '--table-name', tableName!, '--consistent-read', '--select', 'COUNT',
+      '--key-condition-expression', 'PK = :pk', '--expression-attribute-values', JSON.stringify({ ':pk': { S: `USER#${userId}` } })]),
+  ) as { Count: number };
+  const hash = createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
+  const prelogin = JSON.parse(
+    aws(['dynamodb', 'get-item', '--table-name', tableName!, '--consistent-read',
+      '--key', JSON.stringify({ PK: { S: `EMAIL#${hash}` }, SK: { S: 'PRELOGIN' } })]),
+  ) as { Item?: unknown };
+  const out: { userItems: number; emailRecord: boolean; cognitoUser?: boolean } = { userItems: count.Count, emailRecord: !!prelogin.Item };
+  const pool = process.env.TLPASS_E2E_USER_POOL;
+  if (pool) {
+    try {
+      aws(['cognito-idp', 'admin-get-user', '--user-pool-id', pool, '--username', userId]);
+      out.cognitoUser = true;
+    } catch (err) {
+      if (!String((err as { stderr?: string }).stderr ?? err).includes('UserNotFoundException')) throw err;
+      out.cognitoUser = false;
+    }
+  }
+  return out;
+}
