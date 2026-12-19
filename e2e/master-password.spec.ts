@@ -225,3 +225,31 @@ test('auto-lock after a started step-up logs out to a fresh login', async ({ pag
   await page.clock.fastForward('16:00');
   await expect(page).toHaveURL(/\/login\?reason=reauth$/, { timeout: 15_000 });
 });
+
+// Codex (web #48): a lock while the step-up is still ending the old sign-in (before the new
+// sign-in has answered) logs out to a fresh login too, and the step-up does not go on.
+test('Lock while the step-up is still on its way logs out to a fresh login', async ({ page }) => {
+  test.setTimeout(120_000);
+  await stubBreachCheck(page);
+  const { key } = await signUpToVault(page, freshEmail('master-lock-early'));
+  await openChangeScreen(page);
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route('**/sessions/current', async (route) => {
+    await held;
+    await route.continue();
+  });
+  const sent: string[] = [];
+  page.on('request', (r) => {
+    if (/\/profile\/master-password/.test(r.url()) && r.method() !== 'OPTIONS') sent.push(r.url());
+  });
+  await fillChange(page, master, NEW_MASTER, NEW_MASTER, totpCode(key));
+  await submit(page).click();
+  await page.waitForTimeout(500);
+  await page.getByRole('button', { name: 'Lock' }).click();
+  await expect(page).toHaveURL(/\/login\?reason=reauth$/);
+  release();
+  await page.waitForTimeout(2_000);
+  await expect(page).toHaveURL(/\/login\?reason=reauth$/);
+  expect(sent, 'the change went on after the lock').toEqual([]);
+});
