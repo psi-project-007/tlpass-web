@@ -953,7 +953,10 @@ export function App() {
     } catch {
       throw new Error('Your master password is not right.');
     }
-    return freshSignIn(keys.authHash, code);
+    const ok = await freshSignIn(keys.authHash, code);
+    // Nothing else waits on the new sign-in: the other tabs reload on it now.
+    if (ok) announceHandover('handover-done');
+    return ok;
   };
 
   /**
@@ -1092,19 +1095,17 @@ export function App() {
       );
     }
     case 'deleteAccount':
+      // As on the master password form: Lock, its shortcut and auto-lock work here, and leaving
+      // after a step-up started logs out to a fresh login (halfSteppedUp).
       return (
-        <>
+        <VaultLayout email={email} onLock={lockOrReauth} onLogout={() => void logout()}>
           <DeleteAccount
             onVerify={verifyForDelete}
             onDelete={deleteAccount}
-            onCancel={() => {
-              // A step-up already started has ended the sign-in the vault was opened with.
-              if (stepUp.current !== null) void logout(true, '/login?reason=reauth');
-              else setScreen({ name: 'vault' });
-            }}
+            onCancel={() => halfSteppedUp() || setScreen({ name: 'vault' })}
           />
           {idleWarning}
-        </>
+        </VaultLayout>
       );
     case 'goodbye':
       return <Goodbye onSignup={() => setScreen({ name: 'signup' })} />;
