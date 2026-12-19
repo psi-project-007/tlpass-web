@@ -105,6 +105,26 @@ export const api = {
   endOneSession: (id: string) => request<void>('DELETE', `/sessions/${encodeURIComponent(id)}`),
   /** Ends every sign-in of this account except this one. */
   endOtherSessions: () => request<{ ended: number }>('DELETE', '/sessions?others=true'),
+  /** TLP-018: counts a wrong master password on the server; the 5th in a row ends this sign-in. */
+  /**
+   * TLP-018: counts one wrong master password. attempt is this wrong password's own id, so the
+   * server counts a report sent again (its answer was lost) only once.
+   */
+  /**
+   * TLP-018: one wrong master password. since is the last reset this page knows ('' for none):
+   * a report that a newer reset overtook is not counted, and the answer says stale and gives
+   * the last reset.
+   */
+  reportUnlockFailed: (attempt: string, since: string) =>
+    request<{ attemptsLeft: number; ended: boolean; stale?: boolean; reset?: string }>('POST', '/unlock/failed', {
+      attempt,
+      since,
+    }),
+  /**
+   * TLP-018: a right master password resets the count. reset is this right password's own id,
+   * so a reset sent again (its answer was lost) cannot clear wrong passwords counted after it.
+   */
+  reportUnlockSucceeded: (reset: string) => request<void>('POST', '/unlock/succeeded', { reset }),
   prelogin: (email: string) =>
     request<{ kdf: KdfSettings }>('GET', `/prelogin?email=${encodeURIComponent(email)}`, undefined, false),
   /** TLP-002: checks the emailed code. A wrong, expired or unknown one is 400 invalid_code. */
