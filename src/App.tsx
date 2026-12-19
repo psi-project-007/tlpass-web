@@ -718,7 +718,7 @@ export function App() {
    * and the code; a wrong code can be retried with the same challenge. Leaving the form
    * abandons a half-done step-up.
    */
-  const stepUp = useRef<{ authHash: string; step: SignInStep } | null>(null);
+  const stepUp = useRef<{ authHash: string; step: SignInStep | null } | null>(null);
   useEffect(() => {
     if (screen.name !== 'masterPassword') stepUp.current = null;
   }, [screen.name]);
@@ -728,6 +728,8 @@ export function App() {
    */
   const halfSteppedUp = () => {
     if (stepUp.current === null) return false;
+    // A step-up still on its way sees this and stops (freshSignIn).
+    stepUp.current = null;
     void logout(true, '/login?reason=reauth');
     return true;
   };
@@ -739,30 +741,52 @@ export function App() {
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lockOrReauth);
   /** Returns false when the sign-in could not go on and the page is logging out. */
   const freshSignIn = async (authHash: string, code: string): Promise<boolean> => {
-    if (stepUp.current?.authHash !== authHash) {
+    if (stepUp.current?.authHash !== authHash || !stepUp.current.step) {
+      // Tracked before the old sign-in ends, so a lock from here on logs out (halfSteppedUp)
+      // and this run stops at its next step instead of going on under a logged-out page.
+      const mine = { authHash, step: null as SignInStep | null };
+      stepUp.current = mine;
       replacingSignIn.current = true;
       announceHandover('handover');
       const token = await auth.idToken().catch(() => '');
       if (token) await api.endSession(token).catch(() => undefined);
+      if (stepUp.current !== mine) return false;
       await auth.signOut();
+      if (stepUp.current !== mine) return false;
+      let step: SignInStep;
       try {
-        stepUp.current = { authHash, step: await auth.signIn(email, authHash) };
+        step = await auth.signIn(email, authHash);
       } catch {
+        if (stepUp.current !== mine) return false;
         stepUp.current = null;
         await logout(true, '/login?reason=reauth');
         return false;
       }
+      if (stepUp.current !== mine) {
+        await auth.signOut().catch(() => undefined);
+        return false;
+      }
+      mine.step = step;
     }
-    if (stepUp.current.step.kind !== 'mfa') {
+    const current = stepUp.current;
+    const step = current.step!;
+    if (step.kind !== 'mfa') {
+      stepUp.current = null;
       await logout(true, '/login?reason=reauth');
       return false;
     }
     try {
-      await stepUp.current.step.submit(code);
+      await step.submit(code);
     } catch (err) {
+      if (stepUp.current !== current) return false;
       if (err instanceof AuthError && err.code === 'code') throw new Error('That code did not work. Wait for the next one and try again.');
       stepUp.current = null;
       await logout(true, '/login?reason=reauth');
+      return false;
+    }
+    if (stepUp.current !== current) {
+      // Locked or left while the code was checked: the page is logging out already.
+      await auth.signOut().catch(() => undefined);
       return false;
     }
     stepUp.current = null;
