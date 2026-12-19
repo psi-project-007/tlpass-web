@@ -31,12 +31,20 @@ describe('mergeChanges', () => {
   });
 
   it('a late save answer does not bring back an entry deleted for good meanwhile (web #40 review)', () => {
-    const deleted = new Set(['a']);
+    const deleted = new Map([['a', Infinity]]);
     // The poll removed it; then the save's answer arrives.
     const afterPoll = mergeChanges([entry('a', 1, '2026-12-09T10:00:00Z')], [], ['a'], deleted);
     expect(afterPoll).toEqual([]);
     const out = mergeChanges(afterPoll, [entry('a', 2, '2026-12-09T10:01:00Z')], [], deleted);
     expect(out).toEqual([]);
+  });
+
+  it('a newer version of an entry emptied from Trash here is live and comes back (web #40 review)', () => {
+    // Emptied from Trash at version 1; another device restored it first (version 2).
+    const deleted = new Map([['a', 1]]);
+    expect(mergeChanges([], [entry('a', 1, '2026-12-09T10:00:00Z')], [], deleted)).toEqual([]);
+    const out = mergeChanges([], [entry('a', 2, '2026-12-09T10:01:00Z')], [], deleted);
+    expect(out.map((e) => [e.id, e.version])).toEqual([['a', 2]]);
   });
 
   it('returns the same list when nothing changed', () => {

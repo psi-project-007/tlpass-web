@@ -349,6 +349,25 @@ describe('wrong unlock limit (TPASS-175)', () => {
     expect(sent).toEqual(['', 'reset-from-another-device']);
   });
 
+  it('takes the count of a reset the server names, so a retry that fails cannot bring back older failures', async () => {
+    const user = await loginAndLock();
+    let count = 0;
+    m.reportUnlockFailed.mockImplementation(async () => {
+      count += 1;
+      return { attemptsLeft: 5 - count, ended: false };
+    });
+    for (let i = 1; i <= 4; i++) await unlockWith(user, `Wrong-${i}`);
+    expect(await screen.findByText('Wrong master password. 1 attempt left.')).toBeInTheDocument();
+    // Another device unlocked: the server answers stale with a fresh allowance, then the retry
+    // naming that reset gets no answer.
+    m.reportUnlockFailed
+      .mockResolvedValueOnce({ attemptsLeft: 5, ended: false, stale: true, reset: 'reset-from-another-device' })
+      .mockRejectedValueOnce(new Error('offline'));
+    await unlockWith(user, 'Wrong-5');
+    expect(await screen.findByText('Wrong master password. 4 attempts left.')).toBeInTheDocument();
+    expect(m.signOut).not.toHaveBeenCalled();
+  });
+
   it('sends failures that did not reach the server with the next one, so they still count', async () => {
     const user = await loginAndLock();
     m.reportUnlockFailed.mockRejectedValue(new Error('offline'));
