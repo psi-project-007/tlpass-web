@@ -1,14 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { CATEGORIES, emptyEntry, hostOf, safeUrl, type Category, type Entry, type EntryData } from '../lib/entries';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CATEGORIES, emptyEntry, hostOf, type Category, type Entry, type EntryData } from '../lib/entries';
 import { EntryForm } from '../components/EntryForm';
 import { Generator } from '../components/Generator';
+import { OpenButton } from '../components/OpenButton';
 import { VaultLayout } from '../vault/Layout';
 import { filterEntries, isSearchShortcut } from '../vault/filter';
 import { splitTrash } from '../vault/load';
 import { useReveal } from '../vault/reveal';
-import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
+import { createCopier } from '../vault/copy';
+import { ConflictError } from '../vault/save';
+import { linkOf } from '../vault/links';
+import { daysLeft } from '../vault/load';
 
-const CLIPBOARD_CLEAR_MS = 30_000;
+const daysLeftText = (purgeAt?: string) => {
+  const n = daysLeft(purgeAt);
+  return n === 1 ? '1 day left' : `${n} days left`;
+};
+import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
 
 type View = Category | 'All' | 'Trash';
 
@@ -20,6 +28,8 @@ export interface VaultActions {
   remove: (entry: Entry) => Promise<void>;
   emptyTrash: () => Promise<void>;
   reload: () => Promise<void>;
+  /** A password was copied: record 'last used' in the background (TLP-027). */
+  used: (entry: Entry) => void;
   lock: () => void;
   logout: () => void;
   openSettings: () => void;
@@ -28,6 +38,62 @@ export interface VaultActions {
 function initials(name: string) {
   return name.trim().slice(0, 2).toUpperCase() || '?';
 }
+
+/** A destructive action waiting for the user's yes (TLP-029): an in-page dialog, never window.confirm. */
+interface Confirm {
+  title: string;
+  body: string;
+  action: string;
+  run: () => void;
+}
+
+function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose: () => void }) {
+  return (
+    <div className="modal-backdrop" role="alertdialog" aria-modal="true" aria-label={confirm.title}>
+      <div className="modal small-modal">
+        <h2>{confirm.title}</h2>
+        <p>{confirm.body}</p>
+        <div className="actions end">
+          <button className="secondary" autoFocus onClick={onClose}>Cancel</button>
+          <button className="primary danger" onClick={() => { onClose(); confirm.run(); }}>{confirm.action}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type CopyFn = (value: string, what: string, entry?: Entry) => void;
+
+/** One list row. Memoized: a row whose entry and selection did not change is not rendered again. */
+const EntryRow = memo(function EntryRow({ entry: e, selected, onSelect, onCopy }: {
+  entry: Entry;
+  selected: boolean;
+  onSelect: (id: string) => void;
+  onCopy: CopyFn;
+}) {
+  return (
+    <li className="row-item">
+      <button className={selected ? 'row selected' : 'row'} onClick={() => onSelect(e.id)}>
+        <span className={`avatar cat-${e.category.toLowerCase()}`}>{initials(e.name)}</span>
+        <span className="row-text">
+          <span className="row-title">{e.name}</span>
+          <span className="row-sub">
+            {e.deletedAt ? daysLeftText(e.purgeAt) : [e.username, linkOf(e).host, e.category].filter(Boolean).join(' · ')}
+          </span>
+        </span>
+      </button>
+      {!e.deletedAt && (
+        <span className="row-actions">
+          {e.username && (
+            <button className="ghost btn-sm" title="Copy username" aria-label={`Copy username of ${e.name}`} onClick={() => onCopy(e.username, 'Username')}>User</button>
+          )}
+          <button className="ghost btn-sm" title="Copy password" aria-label={`Copy password of ${e.name}`} onClick={() => onCopy(e.password, 'Password', e)}>Pass</button>
+          <OpenButton url={e.url} href={linkOf(e).href} label="Open" ariaLabel={`Open website of ${e.name}`} className="ghost btn-sm" />
+        </span>
+      )}
+    </li>
+  );
+});
 
 function formatDate(iso?: string) {
   return iso ? new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
@@ -41,13 +107,14 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   const [editing, setEditing] = useState<Entry | 'new' | null>(null);
   const [showGenerator, setShowGenerator] = useState(false);
   const [toast, setToast] = useState('');
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
-  const clipTimer = useRef<number | undefined>(undefined);
+  const copier = useRef(createCopier()).current;
 
-  const notify = (message: string) => {
+  const notify = (message: string, ms = 3500) => {
     setToast(message);
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(''), 3500);
+    toastTimer.current = window.setTimeout(() => setToast(''), ms);
   };
 
   const run = async (fn: () => Promise<void>, done?: string) => {
@@ -59,18 +126,23 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
     }
   };
 
-  /** Copies, then clears the clipboard after 30 seconds when the browser allows it (TLP-027). */
-  const copy = async (value: string, what: string) => {
+  /** Copies with a 2-second 'Copied' note; a password is cleared from the clipboard after 30 seconds (TLP-027). */
+  const copy = async (value: string, what: string, entry?: Entry) => {
     if (!value) return;
+    const isPassword = what === 'Password';
     try {
-      await navigator.clipboard.writeText(value);
-      notify(`${what} copied. The clipboard clears in 30 seconds.`);
-      window.clearTimeout(clipTimer.current);
-      clipTimer.current = window.setTimeout(() => navigator.clipboard.writeText('').catch(() => undefined), CLIPBOARD_CLEAR_MS);
+      await copier.copy(value, isPassword);
+      notify(isPassword ? 'Copied. The clipboard clears in 30 seconds.' : 'Copied', 2000);
+      if (isPassword && entry) actions.used(entry);
     } catch {
       notify('The browser blocked the clipboard.');
     }
   };
+
+  // Rows get a stable function so a search keystroke re-renders only rows that changed (TPASS-191).
+  const latestCopy = useRef(copy);
+  latestCopy.current = copy;
+  const copyRef = useCallback((value: string, what: string, entry?: Entry) => latestCopy.current(value, what, entry), []);
 
   useEffect(() => () => {
     window.clearTimeout(toastTimer.current);
@@ -160,7 +232,19 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           {view === 'Trash' && trashed.length > 0 && (
             <div className="list-head">
               <span className="muted small">Entries in Trash are deleted for good after 30 days.</span>
-              <button className="link danger" onClick={() => run(actions.emptyTrash, 'Trash emptied.')}>Empty Trash</button>
+              <button
+                className="link danger"
+                onClick={() =>
+                  setConfirm({
+                    title: 'Empty Trash?',
+                    body: `The ${trashed.length === 1 ? 'entry' : `${trashed.length} entries`} in Trash will be deleted for good. This cannot be undone.`,
+                    action: 'Empty Trash',
+                    run: () => run(actions.emptyTrash, 'Trash emptied.'),
+                  })
+                }
+              >
+                Empty Trash
+              </button>
             </div>
           )}
           {visible.length === 0 && (
@@ -178,17 +262,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           )}
           <ul>
             {visible.map((e) => (
-              <li key={e.id}>
-                <button className={selectedId === e.id ? 'row selected' : 'row'} onClick={() => setSelectedId(e.id)}>
-                  <span className={`avatar cat-${e.category.toLowerCase()}`}>{initials(e.name)}</span>
-                  <span className="row-text">
-                    <span className="row-title">{e.name}</span>
-                    <span className="row-sub">
-                      {[e.username, hostOf(e.url), e.category].filter(Boolean).join(' · ')}
-                    </span>
-                  </span>
-                </button>
-              </li>
+              <EntryRow key={e.id} entry={e} selected={selectedId === e.id} onSelect={setSelectedId} onCopy={copyRef} />
             ))}
           </ul>
         </section>
@@ -216,22 +290,20 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                 <div className="kv">
                   <span className="k">Website</span>
                   <span className="v">{hostOf(selected.url) || selected.url}</span>
-                  {safeUrl(selected.url) && (
-                    <a className="secondary btn-sm" href={safeUrl(selected.url)!} target="_blank" rel="noopener noreferrer">Open</a>
-                  )}
+                  <OpenButton url={selected.url} ariaLabel="Open website" />
                 </div>
               )}
               <div className="kv">
                 <span className="k">Username</span>
                 <span className="v">{selected.username || '—'}</span>
-                {selected.username && <button className="secondary btn-sm" onClick={() => copy(selected.username, 'Username')}>Copy</button>}
+                {selected.username && <button className="secondary btn-sm" aria-label="Copy username" onClick={() => copy(selected.username, 'Username')}>Copy</button>}
               </div>
               <div className="kv">
                 <span className="k">Password</span>
                 <span className="v mono" data-testid="entry-password">{revealed ? selected.password : '•'.repeat(12)}</span>
                 <span className="kv-actions">
                   <button className="secondary btn-sm" onClick={toggleReveal}>{revealed ? 'Hide' : 'Reveal'}</button>
-                  <button className="secondary btn-sm" onClick={() => copy(selected.password, 'Password')}>Copy</button>
+                  <button className="secondary btn-sm" aria-label="Copy password" onClick={() => copy(selected.password, 'Password', selected)}>Copy</button>
                 </span>
               </div>
               {selected.notes && (
@@ -242,18 +314,42 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
               )}
               <p className="muted small">
                 Password last changed {formatDate(selected.lastChangedAt)}
-                {selected.deletedAt && <> · Moved to Trash {formatDate(selected.deletedAt)}, deleted for good {formatDate(selected.purgeAt)}</>}
+                {selected.deletedAt && <> · Moved to Trash {formatDate(selected.deletedAt)}, deleted for good {formatDate(selected.purgeAt)} ({daysLeftText(selected.purgeAt)})</>}
               </p>
               <div className="actions">
                 {selected.deletedAt ? (
                   <>
                     <button className="primary" onClick={() => run(() => actions.restore(selected), 'Entry restored.')}>Restore</button>
-                    <button className="secondary danger" onClick={() => run(async () => { await actions.remove(selected); setSelectedId(null); }, 'Entry deleted for good.')}>Delete for good</button>
+                    <button
+                      className="secondary danger"
+                      onClick={() =>
+                        setConfirm({
+                          title: 'Delete for good?',
+                          body: `"${selected.name}" will be deleted for good. This cannot be undone.`,
+                          action: 'Delete for good',
+                          run: () => run(async () => { await actions.remove(selected); setSelectedId(null); }, 'Entry deleted for good.'),
+                        })
+                      }
+                    >
+                      Delete for good
+                    </button>
                   </>
                 ) : (
                   <>
                     <button className="primary" onClick={() => setEditing(selected)}>Edit</button>
-                    <button className="secondary danger" onClick={() => run(async () => { await actions.trash(selected); setSelectedId(null); }, 'Moved to Trash.')}>Move to Trash</button>
+                    <button
+                      className="secondary danger"
+                      onClick={() =>
+                        setConfirm({
+                          title: 'Move to Trash?',
+                          body: `"${selected.name}" moves to Trash. You can restore it for 30 days.`,
+                          action: 'Move to Trash',
+                          run: () => run(async () => { await actions.trash(selected); setSelectedId(null); }, 'Moved to Trash.'),
+                        })
+                      }
+                    >
+                      Move to Trash
+                    </button>
                   </>
                 )}
               </div>
@@ -276,18 +372,25 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           onCopy={copy}
           onCancel={() => setEditing(null)}
           onSave={async (data) => {
-            if (editing === 'new') {
-              await actions.add(data);
-              notify('Entry saved.');
-            } else {
-              await actions.update(editing, data);
-              notify('Changes saved.');
+            try {
+              if (editing === 'new') {
+                await actions.add(data);
+                notify('Entry saved.');
+              } else {
+                await actions.update(editing, data);
+                notify('Changes saved.');
+              }
+            } catch (err) {
+              // The form was based on an old copy: close it, so the change is made again on the latest one.
+              if (!(err instanceof ConflictError)) throw err;
+              notify(err.message, 8000);
             }
             setEditing(null);
           }}
         />
       )}
 
+      {confirm && <ConfirmDialog confirm={confirm} onClose={() => setConfirm(null)} />}
       {toast && <div className="toast" role="status">{toast}</div>}
     </VaultLayout>
   );

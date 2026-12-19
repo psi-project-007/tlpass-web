@@ -9,7 +9,7 @@ import { Vault, type VaultActions } from './Vault';
 
 const actions = (): VaultActions => ({
   add: vi.fn(), update: vi.fn(), trash: vi.fn(), restore: vi.fn(), remove: vi.fn(),
-  emptyTrash: vi.fn(), reload: vi.fn(), lock: vi.fn(), logout: vi.fn(), openSettings: vi.fn(),
+  emptyTrash: vi.fn(), reload: vi.fn(), used: vi.fn(), lock: vi.fn(), logout: vi.fn(), openSettings: vi.fn(),
 });
 
 const entry = (name: string, over: Partial<Entry> = {}): Entry => ({
@@ -143,5 +143,104 @@ describe('entry view', () => {
     open('Bank of Fakes');
     const date = new Date('2026-12-09T00:00:00Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
     expect(detail().textContent).toContain(`Password last changed ${date}`);
+  });
+});
+
+describe('copy buttons', () => {
+  beforeEach(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined), readText: vi.fn().mockResolvedValue('') },
+    });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('are in each list row and in the entry view, and a password copy records last used', async () => {
+    const acts = actions();
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy username of Fake Mail' }));
+    await vi.waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('demo@example.test'));
+    expect(acts.used).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy password of Fake Mail' }));
+    await vi.waitFor(() => expect(acts.used).toHaveBeenCalledWith(ENTRIES[0]));
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('Secret-Mail-111');
+
+    fireEvent.click(screen.getByText('Bank of Fakes', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy username' }));
+    await vi.waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('fake.saver'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy password' }));
+    await vi.waitFor(() => expect(acts.used).toHaveBeenLastCalledWith(ENTRIES[1]));
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('Secret-Bank-222');
+  });
+
+  it("shows 'Copied' for 2 seconds", async () => {
+    vi.useFakeTimers();
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={actions()} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy username of Fake Mail' }));
+    });
+    expect(screen.getByRole('status').textContent).toBe('Copied');
+    act(() => vi.advanceTimersByTime(1_900));
+    expect(screen.queryByRole('status')).not.toBeNull();
+    act(() => vi.advanceTimersByTime(200));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+});
+
+describe('edit conflicts', () => {
+  it('closes the form and says to make the change again when another device saved first', async () => {
+    const acts = actions();
+    const { ConflictError } = await import('../vault/save');
+    acts.update = vi.fn().mockRejectedValue(new ConflictError());
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit entry' })).toBeNull());
+    expect(screen.getByRole('status').textContent).toMatch(/changed on another device/);
+  });
+});
+
+describe('Trash', () => {
+  const confirmIn = (title: string) => screen.getByRole('alertdialog', { name: title });
+
+  it('asks before moving to Trash, and Cancel does nothing', async () => {
+    const acts = actions();
+    acts.trash = vi.fn().mockResolvedValue(undefined);
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }));
+    fireEvent.click(within(confirmIn('Move to Trash?')).getByRole('button', { name: 'Cancel' }));
+    expect(acts.trash).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }));
+    fireEvent.click(within(confirmIn('Move to Trash?')).getByRole('button', { name: 'Move to Trash' }));
+    await vi.waitFor(() => expect(acts.trash).toHaveBeenCalledWith(ENTRIES[0]));
+  });
+
+  it('asks before deleting for good and before emptying Trash, and shows days left', async () => {
+    const acts = actions();
+    acts.remove = vi.fn().mockResolvedValue(undefined);
+    acts.emptyTrash = vi.fn().mockResolvedValue(undefined);
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+    expect(rows()[0].textContent).toMatch(/Archived\d+ days left/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Empty Trash' }));
+    expect(acts.emptyTrash).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmIn('Empty Trash?')).getByRole('button', { name: 'Empty Trash' }));
+    await vi.waitFor(() => expect(acts.emptyTrash).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByText('Archived', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete for good' }));
+    expect(acts.remove).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmIn('Delete for good?')).getByRole('button', { name: 'Delete for good' }));
+    await vi.waitFor(() => expect(acts.remove).toHaveBeenCalledWith(ENTRIES[2]));
+  });
+
+  it('hides a Trash entry past purgeAt', () => {
+    const expired = { ...ENTRIES[2], id: 'expired', name: 'Expired', purgeAt: '2026-01-01T00:00:00Z' };
+    render(<Vault email="demo@example.test" entries={[...ENTRIES, expired]} actions={actions()} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+    expect(rows().map((r) => r.querySelector('.row-title')!.textContent)).toEqual(['Archived']);
   });
 });

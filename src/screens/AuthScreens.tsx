@@ -261,6 +261,8 @@ export function LoginForm(props: {
   onSignup: () => void;
   /** TLP-008: the way back in without the authenticator. */
   onLostMfa?: () => void;
+  /** TLP-038: 'Forgot master password'. */
+  onForgotPassword?: () => void;
   initialError?: string;
 }) {
   const [email, setEmail] = useState('');
@@ -295,6 +297,9 @@ export function LoginForm(props: {
         <ErrorText>{error}</ErrorText>
         <button className="primary block" disabled={busy}>{busy ? <Spinner label="Deriving your keys…" /> : 'Continue'}</button>
       </form>
+      {props.onForgotPassword && (
+        <p className="switch"><button className="link" onClick={props.onForgotPassword}>Forgot master password</button></p>
+      )}
       {props.onLostMfa && (
         <p className="switch"><button className="link" onClick={props.onLostMfa}>Lost my authenticator</button></p>
       )}

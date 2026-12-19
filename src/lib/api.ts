@@ -7,11 +7,13 @@ export interface Profile {
   kdf: KdfSettings;
   /**
    * masterPending is a new master slot from a master password change that is running or
-   * stopped half-way: a login whose password fails master tries it (TLP-007).
+   * stopped half-way: a login whose password fails master tries it (TLP-007). GET /profile
+   * never returns the recovery slot (TPASS-136).
    */
-  slots: { master: string; recovery: string; masterPending?: string };
+  slots: { master: string; masterPending?: string };
   settings: { autoLockMinutes: number; lockOnSleep: boolean };
-  recoveryConfirmed: boolean;
+  /** True until the recovery key is confirmed: after the first setup and after a new key (TLP-037, TLP-040). */
+  recoveryKeyRequired: boolean;
   /** Empty until the email code is verified (TLP-002); entry saves are refused until then. */
   emailVerifiedAt: string;
   createdAt: string;
@@ -153,6 +155,20 @@ export const api = {
     request<{ reset: 'done' } | { reset: 'pending'; completesAt: string }>('POST', '/mfa/reset', body, false),
   /** TLP-008: the emailed cancel link, no sign-in. 404 invalid_link when nothing waits for it. */
   cancelResetByLink: (token: string) => request<{ cancelled: string }>('POST', '/reset/cancel', { token }, false),
+  /**
+   * TLP-038 forgot master password, no sign-in. start always answers 202. verify needs the
+   * emailed code and the recovery key's verifier: 400 invalid_code, 410 code_expired, 429
+   * code_locked, 403 wrong_recovery_key, 429 recovery_blocked. mfa returns the recovery slot only
+   * for a right authenticator code: 400 invalid_mfa_code, 429 mfa_locked. complete stores the
+   * new master slot and Auth Hash and ends every session.
+   */
+  recoveryStart: (email: string) => request<void>('POST', '/recovery/start', { email }, false),
+  recoveryVerify: (body: { email: string; code: string; verifier: string }) =>
+    request<{ recoveryToken: string }>('POST', '/recovery/verify', body, false),
+  recoveryMfa: (body: { recoveryToken: string; code: string }) =>
+    request<{ kdf: KdfSettings; slots: { recovery: string } }>('POST', '/recovery/mfa', body, false),
+  recoveryComplete: (body: { recoveryToken: string; kdf: KdfSettings; masterSlot: string; authHash: string }) =>
+    request<void>('POST', '/recovery/complete', body, false),
   /** TLP-008: cancels the pending reset from a signed-in device. 404 nothing_pending. */
   cancelPendingReset: () => request<void>('DELETE', '/profile/pending-reset'),
   /**
@@ -174,6 +190,8 @@ export const api = {
     request<Profile>('PUT', '/profile/master-password', body),
   /** TLP-007: makes slots.masterPending the master slot after a login opened it. */
   promoteMasterPassword: () => request<Profile>('POST', '/profile/master-password/promote'),
+  /** TLP-040: needs a sign-in with MFA in the last 5 minutes, or 403 reauth_required. */
+  replaceRecoveryKey: (body: { recoverySlot: string; verifier: string }) => request<Profile>('PUT', '/profile/recovery-key', body),
   /** Auto-lock period and lock-on-sleep (TLP-015, TLP-017); other devices read them at their next unlock. */
   updateSettings: (settings: Profile['settings']) => request<Profile['settings']>('PUT', '/profile/settings', settings),
 

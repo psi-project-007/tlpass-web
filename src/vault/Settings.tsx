@@ -15,6 +15,7 @@ export function SettingsScreen({
   onSave,
   onChangeMasterPassword,
   onDeleteAccount,
+  onNewRecoveryKey,
   onBack,
   onSessions,
   onLock,
@@ -27,6 +28,8 @@ export function SettingsScreen({
   onChangeMasterPassword: () => void;
   /** Opens /settings/delete-account (TLP-011). */
   onDeleteAccount?: () => void;
+  /** Opens the new recovery key flow (TLP-040). */
+  onNewRecoveryKey: () => void;
   onBack: () => void;
   /** Opens /settings/sessions (TLP-009). */
   onSessions?: () => void;
@@ -99,6 +102,14 @@ export function SettingsScreen({
             <button className="secondary danger" onClick={onDeleteAccount}>Delete account</button>
           </section>
         )}
+        <section className="panel" aria-labelledby="recovery-heading">
+          <h2 id="recovery-heading">Recovery key</h2>
+          <p className="muted small">
+            Make a new recovery key if the old one was lost or someone else may have seen it. The old words stop working at once. You
+            confirm with your master password and an authenticator code.
+          </p>
+          <button className="secondary" onClick={onNewRecoveryKey}>Create a new recovery key</button>
+        </section>
       </main>
     </VaultLayout>
   );
