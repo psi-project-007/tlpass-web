@@ -247,6 +247,24 @@ describe('wrong unlock limit (TPASS-175)', () => {
     expect(m.signOut).not.toHaveBeenCalled();
   });
 
+  it('drops failures it could not report when another tab unlocks with the right password', async () => {
+    const user = await loginAndLock();
+    m.reportUnlockFailed.mockRejectedValue(new Error('offline'));
+    for (let i = 1; i <= 4; i++) await unlockWith(user, `Wrong-${i}`);
+    expect(await screen.findByText('Wrong master password. 1 attempt left.')).toBeInTheDocument();
+    // Another tab unlocks: the 4 kept reports came before it and are not sent.
+    const other = new BroadcastChannel('tlpass');
+    other.postMessage({ type: 'unlocked' });
+    other.close();
+    await new Promise((r) => setTimeout(r, 50));
+    m.reportUnlockFailed.mockReset();
+    m.reportUnlockFailed.mockResolvedValue({ attemptsLeft: 4, ended: false });
+    await unlockWith(user, 'Wrong-5');
+    expect(await screen.findByText('Wrong master password. 4 attempts left.')).toBeInTheDocument();
+    expect(m.reportUnlockFailed).toHaveBeenCalledTimes(1);
+    expect(m.signOut).not.toHaveBeenCalled();
+  });
+
   it('sends failures that did not reach the server with the next one, so they still count', async () => {
     const user = await loginAndLock();
     m.reportUnlockFailed.mockRejectedValue(new Error('offline'));
