@@ -393,6 +393,12 @@ export function App() {
     sending: null as Promise<void> | null,
     /** Moves on with every right password, here or in another tab; older reports are dropped. */
     generation: 0,
+    /**
+     * The last reset the server has applied, as far as this page knows: every failure names
+     * it, so the server does not count one that a newer reset overtook on its way (a right
+     * password in another tab). '' before any.
+     */
+    since: '',
   });
   /** Sends the resets in order, one at a time; callers share the run that is on its way. */
   const sendResets = useCallback((): Promise<void> => {
@@ -402,6 +408,7 @@ export function App() {
         while (r.resets.length > 0) {
           const id = r.resets[0];
           await api.reportUnlockSucceeded(id);
+          r.since = id;
           if (r.resets[0] === id) r.resets.shift();
         }
       } finally {
@@ -432,13 +439,22 @@ export function App() {
     try {
       if (r.sending) await r.sending.catch(() => undefined);
       if (r.resets.length > 0) await sendResets();
+      let adopted = 0;
       while (r.pending.length > 0 && !ended) {
         const generation = r.generation;
         const id = r.pending[0];
-        const reported = await api.reportUnlockFailed(id);
+        const reported = await api.reportUnlockFailed(id, r.since);
         ended = reported.ended;
         // A right password elsewhere while this was on its way has already dropped the rest.
         if (r.generation !== generation) continue;
+        if (reported.stale) {
+          // Not counted: the server has applied a reset this page did not know of (another
+          // device's, or one from before this page loaded). This failure came after it, so it
+          // is sent again naming that reset.
+          if (++adopted > 3) throw new Error('wrong-unlock reset kept changing');
+          r.since = reported.reset ?? '';
+          continue;
+        }
         if (r.pending[0] === id) r.pending.shift();
         r.server = ended ? MAX_WRONG_UNLOCKS : MAX_WRONG_UNLOCKS - reported.attemptsLeft;
       }
