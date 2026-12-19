@@ -209,14 +209,15 @@ export function App() {
   /** Where the next sync poll starts (TLP-033); set by a full load and moved only by polls. */
   const syncCursor = useRef('');
   /**
-   * Ids deleted for good since this unlock (here or on another device): a save answer that
-   * arrives after the deletion must not add the entry again. Kept per vault key in a WeakMap,
-   * so the set never holds the key itself: locking drops the key, and a new key starts afresh.
+   * Ids deleted for good since this unlock (here or on another device), with the highest
+   * version known deleted (Infinity once the id is gone): a save answer that arrives after the
+   * deletion must not add the entry again. Kept per vault key in a WeakMap, so the map never
+   * holds the key itself: locking drops the key, and a new key starts afresh.
    */
-  const deleted = useRef(new WeakMap<CryptoKey, Set<string>>());
+  const deleted = useRef(new WeakMap<CryptoKey, Map<string, number>>());
   const deletedForGood = (key: CryptoKey) => {
     let ids = deleted.current.get(key);
-    if (!ids) deleted.current.set(key, (ids = new Set()));
+    if (!ids) deleted.current.set(key, (ids = new Map()));
     return ids;
   };
   const loadEntries = useCallback(async () => {
@@ -609,8 +610,11 @@ export function App() {
           // Not counted: the server has applied a reset this page did not know of (another
           // device's, or one from before this page loaded). This failure came after it, so it
           // is sent again naming that reset.
+          // The server's count is that reset's, so failures this page counted before it no
+          // longer apply, even if the retry below gets no answer.
           if (++adopted > 3) throw new Error('wrong-unlock reset kept changing');
           r.since = reported.reset ?? '';
+          r.server = MAX_WRONG_UNLOCKS - reported.attemptsLeft;
           continue;
         }
         if (r.pending[0] === id) r.pending.shift();
@@ -715,20 +719,27 @@ export function App() {
     remove: (entry) =>
       conflictAware(async () => {
         await api.deleteItem(entry.id);
-        deletedForGood(vaultStore.key!).add(entry.id);
+        deletedForGood(vaultStore.key!).set(entry.id, Infinity);
         vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => e.id !== entry.id));
       }),
     emptyTrash: () =>
       conflictAware(async () => {
-        // Only the entries in Trash when the request went out are known deleted; one trashed
-        // on another device while the answer was on its way stays until a poll says otherwise.
-        const sent = new Set(vaultStore.getSnapshot().entries.filter((e) => e.deletedAt).map((e) => e.id));
+        // Only the entries in Trash when the request went out are known deleted, and only at the
+        // version seen there: the server skips one restored on another device first (a newer
+        // version), so a poll that brings it back live is merged. One trashed on another device
+        // while the answer was on its way stays until a poll says otherwise.
+        const sent = new Map(
+          vaultStore
+            .getSnapshot()
+            .entries.filter((e) => e.deletedAt)
+            .map((e) => [e.id, e.version] as const),
+        );
         await api.emptyTrash();
         const key = vaultStore.key;
         if (!key) return;
         const ids = deletedForGood(key);
-        for (const id of sent) ids.add(id);
-        vaultStore.setEntries(key, (all) => all.filter((e) => !sent.has(e.id)));
+        for (const [id, version] of sent) ids.set(id, Math.max(ids.get(id) ?? -Infinity, version));
+        vaultStore.setEntries(key, (all) => all.filter((e) => !(sent.has(e.id) && e.version <= sent.get(e.id)!)));
       }),
     // Refresh: a failure is reported on screen; one that means the sign-in has ended logs out.
     reload: async () => {
@@ -793,7 +804,7 @@ export function App() {
       (e): e is NonNullable<typeof e> => e !== null,
     );
     const ids = deletedForGood(key);
-    for (const id of gone) ids.add(id);
+    for (const id of gone) ids.set(id, Infinity);
     vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
   }, [loadEntries, logout]);
   // No polls on the master password form: its step-up ends this sign-in for a moment, and a
@@ -806,7 +817,7 @@ export function App() {
    * and the code; a wrong code can be retried with the same challenge. Leaving the form
    * abandons a half-done step-up.
    */
-  const stepUp = useRef<{ authHash: string; step: SignInStep } | null>(null);
+  const stepUp = useRef<{ authHash: string; step: SignInStep | null } | null>(null);
   useEffect(() => {
     if (screen.name !== 'masterPassword' && screen.name !== 'deleteAccount') stepUp.current = null;
   }, [screen.name]);
@@ -816,6 +827,8 @@ export function App() {
    */
   const halfSteppedUp = () => {
     if (stepUp.current === null) return false;
+    // A step-up still on its way sees this and stops (freshSignIn).
+    stepUp.current = null;
     void logout(true, '/login?reason=reauth');
     return true;
   };
@@ -827,30 +840,52 @@ export function App() {
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lockOrReauth);
   /** Returns false when the sign-in could not go on and the page is logging out. */
   const freshSignIn = async (authHash: string, code: string): Promise<boolean> => {
-    if (stepUp.current?.authHash !== authHash) {
+    if (stepUp.current?.authHash !== authHash || !stepUp.current.step) {
+      // Tracked before the old sign-in ends, so a lock from here on logs out (halfSteppedUp)
+      // and this run stops at its next step instead of going on under a logged-out page.
+      const mine = { authHash, step: null as SignInStep | null };
+      stepUp.current = mine;
       replacingSignIn.current = true;
       announceHandover('handover');
       const token = await auth.idToken().catch(() => '');
       if (token) await api.endSession(token).catch(() => undefined);
+      if (stepUp.current !== mine) return false;
       await auth.signOut();
+      if (stepUp.current !== mine) return false;
+      let step: SignInStep;
       try {
-        stepUp.current = { authHash, step: await auth.signIn(email, authHash) };
+        step = await auth.signIn(email, authHash);
       } catch {
+        if (stepUp.current !== mine) return false;
         stepUp.current = null;
         await logout(true, '/login?reason=reauth');
         return false;
       }
+      if (stepUp.current !== mine) {
+        await auth.signOut().catch(() => undefined);
+        return false;
+      }
+      mine.step = step;
     }
-    if (stepUp.current.step.kind !== 'mfa') {
+    const current = stepUp.current;
+    const step = current.step!;
+    if (step.kind !== 'mfa') {
+      stepUp.current = null;
       await logout(true, '/login?reason=reauth');
       return false;
     }
     try {
-      await stepUp.current.step.submit(code);
+      await step.submit(code);
     } catch (err) {
+      if (stepUp.current !== current) return false;
       if (err instanceof AuthError && err.code === 'code') throw new Error('That code did not work. Wait for the next one and try again.');
       stepUp.current = null;
       await logout(true, '/login?reason=reauth');
+      return false;
+    }
+    if (stepUp.current !== current) {
+      // Locked or left while the code was checked: the page is logging out already.
+      await auth.signOut().catch(() => undefined);
       return false;
     }
     stepUp.current = null;
