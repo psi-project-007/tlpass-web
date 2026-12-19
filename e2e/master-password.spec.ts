@@ -247,8 +247,10 @@ test('Lock while the step-up is still on its way logs out to a fresh login', asy
   await submit(page).click();
   await page.waitForTimeout(500);
   await page.getByRole('button', { name: 'Lock' }).click();
-  await expect(page).toHaveURL(/\/login\?reason=reauth$/);
+  // The logout ends the sign-in too, so it waits for the held request like the step-up.
+  await expect(page.getByRole('heading', { name: 'Logging out…' })).toBeVisible();
   release();
+  await expect(page).toHaveURL(/\/login\?reason=reauth$/);
   await page.waitForTimeout(2_000);
   await expect(page).toHaveURL(/\/login\?reason=reauth$/);
   expect(sent, 'the change went on after the lock').toEqual([]);
