@@ -142,3 +142,43 @@ test('changes the master password: checks first, survives a failed change, logs 
   await other.close();
   await context.close();
 });
+
+test('another tab on the account steps aside during the change, and a lost answer is reconciled', async ({ context }) => {
+  test.setTimeout(180_000);
+  const page = await context.newPage();
+  await stubBreachCheck(page);
+  const { email, key } = await signUpToVault(page, freshEmail('master-tabs'));
+  const at = codeTimes();
+
+  // A second tab on the same account, unlocked.
+  const second = await context.newPage();
+  await stubBreachCheck(second);
+  await logIn(second, email, key, await at());
+  await expect(second.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
+
+  // The change request is held while the second tab polls on its old sign-in (401), then the
+  // server's answer is lost: the change happened, but the browser sees a connection reset.
+  let polled = false;
+  await page.route(/\/profile\/master-password$/, async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    await second.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await second.waitForTimeout(2_000);
+    polled = true;
+    await route.fetch();
+    await route.abort('connectionreset');
+  });
+  await openChangeScreen(page);
+  await fillChange(page, master, NEW_MASTER, NEW_MASTER, totpCode(key, await at()));
+  await submit(page).click();
+  await expect(page.getByRole('heading', { name: 'Master password changed' })).toBeVisible({ timeout: 60_000 });
+  expect(polled).toBe(true);
+  await page.unroute(/\/profile\/master-password$/);
+
+  // This tab is still signed in and unlocked; the second one loaded afresh and asks again.
+  await page.getByRole('button', { name: 'Back to settings' }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.getByRole('button', { name: 'See active sessions' }).click();
+  await expect(page).toHaveURL(/\/settings\/sessions$/);
+  await expect(second.locator('input[name=master]')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('input[name=master]')).toHaveCount(0);
+});

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { useLocation, useNavigate } from 'react-router';
 import { ApiError, api, setUnauthorizedHandler, type Profile } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
-import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
+import { announceHandover, announceLock, announceLogout, endSignIn, onHandoverElsewhere, onLogoutElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
@@ -47,12 +47,16 @@ export const MAX_WRONG_UNLOCKS = 5;
 export const WRONG_UNLOCK_LOGOUT = 'Too many wrong master passwords. For your safety you were logged out. Log in again.';
 /** Shown on /login when the sign-in for a master password change could not finish (TLP-007). */
 export const REAUTH_LOGOUT = 'Log in again to change your master password.';
+/** Shown on /login when the answer to a master password change was lost (TLP-007). */
+export const CHANGE_UNKNOWN_LOGOUT =
+  'We could not confirm whether your master password changed. Log in with your new master password; if it is refused, use your old one.';
 
 /** The login screen for a fresh page: with the wrong-unlock message after that logout. */
 function loginScreen(): Screen {
   const reason = new URLSearchParams(window.location.search).get('reason');
   if (reason === 'wrong-unlock') return { name: 'login', error: WRONG_UNLOCK_LOGOUT };
   if (reason === 'reauth') return { name: 'login', error: REAUTH_LOGOUT };
+  if (reason === 'change-unknown') return { name: 'login', error: CHANGE_UNKNOWN_LOGOUT };
   return { name: 'login' };
 }
 
@@ -207,7 +211,13 @@ export function App() {
     if (opened.pending) {
       // A master password change stopped half-way after Cognito took the new password, which
       // this login used: its slot becomes the master slot now (TLP-007, TPASS-145).
-      applyProfile(await api.promoteMasterPassword());
+      try {
+        applyProfile(await api.promoteMasterPassword());
+      } catch (err) {
+        // 409: the change that made the slot finished it first.
+        if (!(err instanceof ApiError && err.status === 409)) throw err;
+        applyProfile(await api.getProfile());
+      }
     }
     await openVault();
   }, [openVault, applyProfile]);
@@ -356,13 +366,50 @@ export function App() {
 
   // TPASS-154: any 401 from a signed-in API call means this sign-in has ended (for example from
   // the sessions list on another device), so the portal logs out.
+  // While a tab replaces the shared sign-in (TLP-007), the old one's 401s are expected: a
+  // logout then would clear the stored tokens of the new sign-in.
+  const replacingSignIn = useRef(false);
+  const handedOver = useRef(false);
   useEffect(() => {
-    setUnauthorizedHandler(() => void logout());
+    setUnauthorizedHandler(() => {
+      if (!replacingSignIn.current && !handedOver.current) void logout();
+    });
     return () => setUnauthorizedHandler(() => undefined);
   }, [logout]);
 
   // Another tab logged out: this one ends its own sign-in too, without announcing it again.
-  useEffect(() => onLogoutElsewhere(() => void logout(false)), [logout]);
+  // Not while this tab is replacing the sign-in: a tab still on the old one logs out on its
+  // 401 if it missed the handover, and that must not end the new sign-in here.
+  useEffect(
+    () =>
+      onLogoutElsewhere(() => {
+        if (!replacingSignIn.current) void logout(false);
+      }),
+    [logout],
+  );
+
+  // Another tab is replacing the sign-in for a master password change (TLP-007): this one
+  // drops its keys and waits, then loads afresh on the new sign-in (the unlock screen). A
+  // failed step-up there logs out, which this tab hears as a logout.
+  useEffect(() => {
+    let fallback: ReturnType<typeof setTimeout> | undefined;
+    const stop = onHandoverElsewhere((phase) => {
+      if (!userId.current || replacingSignIn.current) return;
+      if (phase === 'handover') {
+        handedOver.current = true;
+        vaultStore.clear();
+        wrappingKey.current = null;
+        setScreenState({ name: 'busy', label: 'Your sign-in is being renewed in another tab…' });
+        fallback = setTimeout(() => window.location.reload(), 10 * 60_000);
+      } else if (handedOver.current) {
+        window.location.reload();
+      }
+    });
+    return () => {
+      stop();
+      clearTimeout(fallback);
+    };
+  }, []);
 
   // A page restored from the back-forward cache could still hold the vault: load it afresh.
   useEffect(() => {
@@ -600,6 +647,8 @@ export function App() {
   /** Returns false when the sign-in could not go on and the page is logging out. */
   const freshSignIn = async (authHash: string, code: string): Promise<boolean> => {
     if (stepUp.current?.authHash !== authHash) {
+      replacingSignIn.current = true;
+      announceHandover('handover');
       const token = await auth.idToken().catch(() => '');
       if (token) await api.endSession(token).catch(() => undefined);
       await auth.signOut();
@@ -625,6 +674,8 @@ export function App() {
     }
     stepUp.current = null;
     await api.startSession();
+    replacingSignIn.current = false;
+    announceHandover('handover-done');
     return true;
   };
 
@@ -633,9 +684,11 @@ export function App() {
    * breach check and the confirmation in the form. The current password is checked here, so a
    * typo changes nothing; then a fresh sign-in with the MFA code. The Vault Key is wrapped
    * again under the new password in this browser (entries are not touched) and sent with both
-   * Auth Hashes. Every other sign-in ends; this one stays.
+   * Auth Hashes. Every other sign-in ends; this one stays. Resolves to the steps the server
+   * could not finish after the change ("sessions", "email"), or null when the page is logging
+   * out.
    */
-  const changeMasterPassword = async (current: string, next: string, code: string) => {
+  const changeMasterPassword = async (current: string, next: string, code: string): Promise<string[] | null> => {
     const profile = vaultStore.profile;
     if (!profile) throw new Error('Something went wrong. Try again.');
     const old = await deriveKeys(current, email, profile.kdf);
@@ -644,18 +697,37 @@ export function App() {
     } catch {
       throw new Error('Your current master password is not right.');
     }
-    if (!(await freshSignIn(old.authHash, code))) return false;
+    if (!(await freshSignIn(old.authHash, code))) return null;
     const fresh = await deriveKeys(next, email, profile.kdf);
     const masterSlot = await newMasterSlot(profile.slots.master, old.wrappingKey, fresh.wrappingKey);
-    let changed: Profile;
+    let changed: Profile & { incomplete?: string[] };
     try {
       changed = await api.changeMasterPassword({ kdf: profile.kdf, masterSlot, authHash: fresh.authHash, oldAuthHash: old.authHash });
-    } catch {
-      throw new Error('The change did not go through. Your current master password still works; try again.');
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'change_in_progress') {
+        throw new Error('Another master password change is running. Wait a minute and try again.');
+      }
+      if (err instanceof ApiError && err.status < 500) {
+        throw new Error('The change did not go through. Your current master password still works; try again.');
+      }
+      // No answer, a gateway error, or a failed change whose rollback failed too: Cognito may
+      // have the new password. The profile says which: the new slot as master (done), or as
+      // pending (Cognito has it, and a login with the new password finishes the change).
+      const now = await api.getProfile().catch(() => null);
+      if (now?.slots.master === masterSlot) {
+        changed = now;
+      } else if (now && now.slots.masterPending !== masterSlot) {
+        applyProfile(now);
+        throw new Error('The change did not go through. Your current master password still works; try again.');
+      } else {
+        await logout(true, '/login?reason=change-unknown');
+        return null;
+      }
     }
     await auth.passwordChanged(email, fresh.authHash);
-    applyProfile(changed);
-    return true;
+    const { incomplete = [], ...stored } = changed;
+    applyProfile(stored);
+    return incomplete;
   };
 
   /** Saves through PUT /profile/settings, then uses the stored value in this tab at once. */

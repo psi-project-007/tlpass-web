@@ -6,15 +6,16 @@ import { Card, ErrorText, Field, PasswordInput, RuleList, Spinner, StrengthMeter
 /**
  * /settings/master-password (TLP-007, TPASS-146): the current master password and an
  * authenticator code, and the new password, which must meet the rules, pass the breach check
- * and be confirmed before anything is sent. onSubmit resolves true once the change is stored,
- * false when the sign-in had to start again (the app has gone to the login screen).
+ * and be confirmed before anything is sent. onSubmit resolves once the change is stored, to the
+ * steps after it that did not happen ("sessions", "email"), or to null when the sign-in had to
+ * start again (the app has gone to the login screen).
  */
 export function MasterPasswordChange({
   onSubmit,
   onDone,
   onCancel,
 }: {
-  onSubmit: (current: string, next: string, code: string) => Promise<boolean>;
+  onSubmit: (current: string, next: string, code: string) => Promise<string[] | null>;
   onDone: () => void;
   onCancel: () => void;
 }) {
@@ -24,7 +25,7 @@ export function MasterPasswordChange({
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<string[] | null>(null);
 
   const rules = checkRules(next);
   const mismatch = confirm !== '' && next !== confirm;
@@ -50,11 +51,12 @@ export function MasterPasswordChange({
         return;
       }
       setBusy('Changing your master password…');
-      if (await onSubmit(current, next, code.trim())) {
+      const incomplete = await onSubmit(current, next, code.trim());
+      if (incomplete) {
         setCurrent('');
         setNext('');
         setConfirm('');
-        setDone(true);
+        setDone(incomplete);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Try again.');
@@ -64,10 +66,15 @@ export function MasterPasswordChange({
     }
   };
 
-  if (done) {
+  if (done !== null) {
     return (
       <Card title="Master password changed" subtitle="Use your new master password from now on.">
-        <p role="status">Your entries open with the new password. Every other device was logged out.</p>
+        <p role="status">
+          Your entries open with the new password.
+          {done.includes('sessions') ? '' : ' Every other device was logged out.'}
+        </p>
+        {done.includes('sessions') && <ErrorText>Some other devices could not be logged out. End them from Settings, under active sessions.</ErrorText>}
+        {done.includes('email') && <ErrorText>We could not send the email about this change.</ErrorText>}
         <div className="actions end">
           <button className="primary" onClick={onDone} autoFocus>Back to settings</button>
         </div>

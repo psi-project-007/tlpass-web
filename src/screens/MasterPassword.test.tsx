@@ -14,7 +14,7 @@ const { MasterPasswordChange } = await import('./MasterPasswordChange');
 const CURRENT = 'Correct-Horse-Battery-42';
 const NEXT = 'Purple-Lantern-Orbit-77';
 
-function renderForm(onSubmit = vi.fn(async () => true)) {
+function renderForm(onSubmit = vi.fn(async (): Promise<string[] | null> => [])) {
   const user = userEvent.setup();
   const onDone = vi.fn();
   render(<MasterPasswordChange onSubmit={onSubmit} onDone={onDone} onCancel={vi.fn()} />);
@@ -86,5 +86,14 @@ describe('change master password form', () => {
     expect(await screen.findByText('Your current master password is not right.')).toBeInTheDocument();
     expect((document.querySelector('input[name=code]') as HTMLInputElement).value).toBe('');
     expect(f.button()).toBeDisabled();
+  });
+
+  it('says which steps after the change did not happen', async () => {
+    const f = renderForm(vi.fn(async (): Promise<string[] | null> => ['sessions', 'email']));
+    await f.fill(CURRENT, NEXT, NEXT);
+    await f.user.click(f.button());
+    expect(await screen.findByText('Some other devices could not be logged out. End them from Settings, under active sessions.')).toBeInTheDocument();
+    expect(screen.getByText('We could not send the email about this change.')).toBeInTheDocument();
+    expect(screen.queryByText(/Every other device was logged out/)).not.toBeInTheDocument();
   });
 });
