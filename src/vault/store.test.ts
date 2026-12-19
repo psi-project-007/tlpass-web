@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Profile } from '../lib/api';
 import type { Entry } from '../lib/entries';
 import { createVault, deriveKeys } from '../lib/keys';
-import { WrongPasswordError, createVaultStore } from './store';
+import { newMasterSlot } from './master';
+import { PendingChangeError, WrongPasswordError, createVaultStore } from './store';
 
 // TPASS-161: the in-memory vault store, with real Argon2id and AES-GCM.
 
@@ -18,6 +19,21 @@ async function makeProfile(): Promise<Profile> {
 const entry = { id: 'e1', name: 'Bank', password: 'secret' } as unknown as Entry;
 
 describe('vault store', () => {
+  it('reports a half-done master password change instead of a wrong password (TLP-007)', async () => {
+    const profile = await makeProfile();
+    const NEW = 'Fake-New-Master-Password-9';
+    const old = await deriveKeys(PASSWORD, EMAIL, profile.kdf);
+    const next = await deriveKeys(NEW, EMAIL, profile.kdf);
+    const pending = await newMasterSlot(profile.slots.master, old.wrappingKey, next.wrappingKey);
+    const store = createVaultStore();
+    store.setProfile({ ...profile, slots: { ...profile.slots, masterPending: pending } });
+    await expect(store.unlock(NEW, EMAIL, vi.fn())).rejects.toBeInstanceOf(PendingChangeError);
+    expect(store.key).toBeNull();
+    await expect(store.unlock('Fake-Wrong-Password-1', EMAIL, vi.fn())).rejects.toBeInstanceOf(WrongPasswordError);
+    await store.unlock(PASSWORD, EMAIL, vi.fn());
+    expect(store.key).not.toBeNull();
+  }, 60_000);
+
   it('unlocks with the master password using the profile in memory, with no request', async () => {
     const profile = await makeProfile();
     const store = createVaultStore();

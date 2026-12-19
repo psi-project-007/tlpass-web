@@ -10,6 +10,17 @@ export interface VaultSnapshot {
 }
 
 /** The master password did not open `slots.master` (AES-GCM authentication failed). */
+/**
+ * The password opens only the pending slot of a master password change that stopped after
+ * Cognito took the new password (TLP-007): a fresh login finishes the change.
+ */
+export class PendingChangeError extends Error {
+  constructor() {
+    super('A master password change needs a fresh login to finish.');
+    this.name = 'PendingChangeError';
+  }
+}
+
 export class WrongPasswordError extends Error {
   constructor() {
     super('Wrong master password.');
@@ -93,8 +104,14 @@ export function createVaultStore() {
       try {
         vaultKey = await unwrapVaultKey(profile.slots.master, wrappingKey);
       } catch (err) {
-        if (err instanceof DecryptError) throw new WrongPasswordError();
-        throw err;
+        if (!(err instanceof DecryptError)) throw err;
+        // The new password of a half-done change opens only the pending slot: not a wrong
+        // password, but this resumed sign-in cannot promote it (that needs a fresh login).
+        if (profile.slots.masterPending) {
+          const pending = await unwrapVaultKey(profile.slots.masterPending, wrappingKey).catch(() => null);
+          if (pending) throw new PendingChangeError();
+        }
+        throw new WrongPasswordError();
       }
       store.open(vaultKey);
       return vaultKey;
