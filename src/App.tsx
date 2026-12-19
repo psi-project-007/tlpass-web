@@ -13,6 +13,7 @@ import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
+import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling } from './vault/sync';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
 
@@ -143,11 +144,26 @@ export function App() {
     void api.getProfile().then(applyProfile, () => undefined);
   };
 
+  /** Where the next sync poll starts (TLP-033); set by a full load and moved only by polls. */
+  const syncCursor = useRef('');
+  /**
+   * Ids deleted for good since this unlock (here or on another device): a save answer that
+   * arrives after the deletion must not add the entry again. Kept per vault key in a WeakMap,
+   * so the set never holds the key itself: locking drops the key, and a new key starts afresh.
+   */
+  const deleted = useRef(new WeakMap<CryptoKey, Set<string>>());
+  const deletedForGood = (key: CryptoKey) => {
+    let ids = deleted.current.get(key);
+    if (!ids) deleted.current.set(key, (ids = new Set()));
+    return ids;
+  };
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
     if (!key) return;
-    const { entries } = await decryptAll(key, userId.current, await api.listItems());
+    const items = await api.listItems();
+    const { entries } = await decryptAll(key, userId.current, items);
     vaultStore.setEntries(key, () => entries);
+    syncCursor.current = cursorAfterLoad(items);
   }, []);
 
   const openVault = useCallback(async () => {
@@ -357,7 +373,9 @@ export function App() {
     const body = await toRecord(key, userId.current, id, data, lastChangedAt);
     const stored = version === undefined ? await api.createItem(body) : await api.updateItem({ ...body, version });
     const entry = await decryptItem(key, userId.current, stored);
-    vaultStore.setEntries(key, (all) => [...all.filter((e) => e.id !== id), entry]);
+    // By version, like a poll: a newer version a poll merged while this save was on its way
+    // stays (TLP-033); the poll has moved the cursor past it, so it would not come again.
+    vaultStore.setEntries(key, (all) => mergeChanges(all, [entry], [], deletedForGood(key)));
   };
 
   const conflictAware = async (fn: () => Promise<void>) => {
@@ -383,7 +401,7 @@ export function App() {
     const item = await stored;
     const key = vaultStore.key!;
     const entry = await decryptItem(key, userId.current, item);
-    vaultStore.setEntries(key, (all) => all.map((e) => (e.id === entry.id ? entry : e)));
+    vaultStore.setEntries(key, (all) => replaceIfNewer(all, entry));
   };
 
   const actions: VaultActions = {
@@ -397,14 +415,33 @@ export function App() {
     remove: (entry) =>
       conflictAware(async () => {
         await api.deleteItem(entry.id);
+        deletedForGood(vaultStore.key!).add(entry.id);
         vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => e.id !== entry.id));
       }),
     emptyTrash: () =>
       conflictAware(async () => {
+        // Only the entries in Trash when the request went out are known deleted; one trashed
+        // on another device while the answer was on its way stays until a poll says otherwise.
+        const sent = new Set(vaultStore.getSnapshot().entries.filter((e) => e.deletedAt).map((e) => e.id));
         await api.emptyTrash();
-        vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => !e.deletedAt));
+        const key = vaultStore.key;
+        if (!key) return;
+        const ids = deletedForGood(key);
+        for (const id of sent) ids.add(id);
+        vaultStore.setEntries(key, (all) => all.filter((e) => !sent.has(e.id)));
       }),
-    reload: loadEntries,
+    // Refresh: a failure is reported on screen; one that means the sign-in has ended logs out.
+    reload: async () => {
+      try {
+        await loadEntries();
+      } catch (err) {
+        if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) {
+          await logout();
+          return;
+        }
+        throw new Error('Could not refresh. Check your connection and try again.');
+      }
+    },
     lock,
     openSettings: () => setScreen({ name: 'settings' }),
     logout: () => void logout(),
@@ -423,6 +460,37 @@ export function App() {
   }, [location.pathname, navigate]);
 
   const unlocked = screen.name === 'vault' || screen.name === 'settings';
+
+  /**
+   * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
+   * again, fetch the entries changed after the sync cursor and merge them in. Unlock already does
+   * a full load, and so does Refresh; they set the cursor. An empty vault polls from the epoch,
+   * the same way. A 401 ends the sign-in.
+   */
+  const syncNow = useCallback(async () => {
+    const key = vaultStore.key;
+    if (!key) return;
+    let items;
+    try {
+      if (!syncCursor.current) await loadEntries();
+      const changes = await api.listChangedItems(syncCursor.current);
+      items = changes.items;
+      if (vaultStore.key === key) syncCursor.current = changes.cursor;
+    } catch (err) {
+      if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
+      throw err;
+    }
+    // An entry deleted for good elsewhere comes as {id, gone} with nothing to decrypt.
+    const gone = items.filter((it) => it.gone).map((it) => it.id);
+    const live = items.filter((it) => !it.gone);
+    const changed = (await Promise.all(live.map((it) => decryptItem(key, userId.current, it).catch(() => null)))).filter(
+      (e): e is NonNullable<typeof e> => e !== null,
+    );
+    const ids = deletedForGood(key);
+    for (const id of gone) ids.add(id);
+    vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
+  }, [loadEntries, logout]);
+  useEffect(() => (unlocked ? startPolling(syncNow) : undefined), [unlocked, syncNow]);
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
 

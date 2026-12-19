@@ -24,6 +24,8 @@ export interface StoredItem {
   purgeAt?: string;
   version: number;
   updatedAt: string;
+  /** Only in a sync answer: the entry was deleted for good (Delete for good, Empty Trash). */
+  gone?: boolean;
 }
 
 export class ApiError extends Error {
@@ -94,6 +96,21 @@ export const api = {
       token = page.nextToken;
     } while (token);
     return all;
+  },
+  /**
+   * Entries changed strictly after a server sync cursor, Trash included (TLP-033 sync), every
+   * page, and the cursor for the next poll. An API without cursors keeps since.
+   */
+  listChangedItems: async (since: string): Promise<{ items: StoredItem[]; cursor: string }> => {
+    const items: StoredItem[] = [];
+    let token: string | undefined;
+    for (;;) {
+      const query = `since=${encodeURIComponent(since)}${token ? `&nextToken=${encodeURIComponent(token)}` : ''}`;
+      const page = await request<{ items: StoredItem[]; nextToken?: string; cursor?: string }>('GET', `/items?${query}`);
+      items.push(...page.items);
+      token = page.nextToken;
+      if (!token) return { items, cursor: page.cursor ?? since };
+    }
   },
   createItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt'>) =>
     request<StoredItem>('POST', '/items', item),
