@@ -217,3 +217,37 @@ test('another tab of this browser steps aside while a recovery completes, so its
   await expect(recovering.getByRole('heading', { name: 'Save your recovery key' })).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('input[name=master]')).toBeVisible({ timeout: 30_000 });
 });
+
+// Codex (web #52): when the login after a completed recovery cannot go on (here its session
+// record is refused), the other tab stops waiting instead of keeping "being renewed" for ten
+// minutes.
+test('the other tab stops waiting when the login after a recovery fails', async ({ context }) => {
+  test.setTimeout(180_000);
+  const page = await context.newPage();
+  await stubBreaches(page);
+  const { email, key, words } = await signUpToVault(page);
+  const nextCode = codeTimes();
+  const before = await currentCode(page, email);
+
+  const recovering = await context.newPage();
+  await stubBreaches(recovering);
+  await recovering.goto('/recover');
+  await emailAndKey(recovering, email, words, before);
+  await recovering.locator('input[name=mfa-code]').fill(totpCode(key, await nextCode()));
+  await recovering.getByRole('button', { name: 'Check code' }).click();
+  await expect(recovering.locator('input[name=next]')).toBeVisible({ timeout: 30_000 });
+  await recovering.locator('input[name=next]').fill(NEW_MASTER);
+  await recovering.locator('input[name=confirm]').fill(NEW_MASTER);
+  await recovering.getByRole('button', { name: 'Set new master password' }).click();
+  await expect(recovering.locator('input[name=code]')).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText('Your sign-in is being renewed in another tab…')).toBeVisible({ timeout: 10_000 });
+
+  await recovering.route(/\/sessions$/, (route) =>
+    route.request().method() === 'POST' ? route.abort('connectionreset') : route.continue(),
+  );
+  await recovering.locator('input[name=code]').fill(totpCode(key, await nextCode()));
+  await recovering.getByRole('button', { name: 'Log in' }).click();
+  await expect(recovering.getByText('Email, password or code is incorrect.')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Your sign-in is being renewed in another tab…')).toHaveCount(0, { timeout: 15_000 });
+});

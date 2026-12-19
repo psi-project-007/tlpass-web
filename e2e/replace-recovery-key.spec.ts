@@ -157,3 +157,32 @@ test('auto-lock still runs on the new recovery words: it drops them, and a fresh
   await expect(page.getByText('Log in again to finish setting up your new recovery key.')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('recovery-words')).toHaveCount(0);
 });
+
+// Codex (web #52): auto-lock while the new key is being stored keeps the locked screen when the
+// server refuses the key; Settings does not come back without the master password.
+test('a refused new recovery key after an auto-lock leaves the vault locked', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.clock.install();
+  await stubBreachCheck(page);
+  const { key } = await signUpToVault(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Create a new recovery key' }).click();
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route(/\/profile\/recovery-key$/, async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    await held;
+    await route.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"invalid_recovery_key"}' });
+  });
+  await page.getByLabel('Master password').fill(master);
+  await page.getByLabel('Code from your authenticator app').fill(totpCode(key, Date.now() + 30_000));
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByText('Creating your new recovery key…')).toBeVisible({ timeout: 30_000 });
+  await page.clock.fastForward('16:00');
+  await page.waitForTimeout(1_000);
+  release();
+  await expect(page.locator('input[name=master]')).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(1_000);
+  await expect(page.locator('input[name=master]')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Create a new recovery key' })).toHaveCount(0);
+});
