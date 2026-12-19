@@ -55,6 +55,9 @@ test('copy buttons, the 30-second clear, last used and a silent retry on a versi
   expect(await clipboard(page)).toBe('unrelated fake text');
 
   // AC5: another session edits the entry; a copy here still saves, with no conflict message.
+  // This page's sync (TLP-033) would fetch that edit before the copy; holding its polls back keeps
+  // the copy saving from the stale version.
+  await page.route(/\/items\?since=/, (r) => r.abort());
   const other = await browser.newContext({ storageState: await page.context().storageState() });
   const second = await other.newPage();
   await stubBreachCheck(second);
