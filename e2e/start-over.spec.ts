@@ -151,3 +151,25 @@ async function otherBrowser(browser: Browser, page: Page, email: string, key: st
   await expect(other.locator('.nav', { hasText: 'All entries' })).toBeVisible({ timeout: 30_000 });
   return { context, other };
 }
+
+// Codex (web #54): leaving the new-password step after an immediate start-over (Back to log in)
+// releases the other tabs of this browser, which then stop waiting for a new sign-in.
+test('leaving the new-password step releases the other tabs', async ({ context }) => {
+  test.setTimeout(offline ? 180_000 : 420_000);
+  const page = await context.newPage();
+  await stubBreachCheck(page);
+  const { email, key } = await signUpToVault(page);
+  const at = codeTimes();
+
+  const other = await context.newPage();
+  await stubBreachCheck(other);
+  await toStartOver(other, email);
+  await other.locator('input[name=mfa-code]').fill(totpCode(key, await at()));
+  await other.getByRole('button', { name: 'Delete everything and start over' }).click();
+  await expect(other.locator('input[name=next]')).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText('Your sign-in is being renewed in another tab…')).toBeVisible({ timeout: 10_000 });
+
+  await other.getByRole('button', { name: 'Back to log in' }).click();
+  await expect(page.getByText('Your sign-in is being renewed in another tab…')).toHaveCount(0, { timeout: 15_000 });
+});

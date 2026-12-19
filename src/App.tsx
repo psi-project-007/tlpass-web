@@ -1030,9 +1030,14 @@ export function App() {
     const current = screenRef.current;
     if (current.name === 'busy' || PATHS[current.name] === location.pathname) return;
     const target = PUBLIC[location.pathname];
+    if (target && current.name === 'forgotPassword') {
+      // Leaving the recovery form by the address abandons it, as Back does.
+      releaseRecoveryHandover();
+      forgot.current = null;
+    }
     if (target) setScreenState(target);
     else navigate(PATHS[current.name], { replace: true });
-  }, [location.pathname, navigate]);
+  }, [location.pathname, navigate, releaseRecoveryHandover]);
 
   // The master password and new-recovery-key forms keep the vault open behind it, so it auto-locks like the vault.
   /** True while a new recovery key is being stored after its step-up (the busy screen). */
@@ -1405,6 +1410,8 @@ export function App() {
           onStartOver={forgotStartOver}
           onComplete={forgotComplete}
           onBack={() => {
+            // An immediate start-over has ended every sign-in: the other tabs stop waiting.
+            releaseRecoveryHandover();
             forgot.current = null;
             setScreen({ name: 'login' });
           }}
