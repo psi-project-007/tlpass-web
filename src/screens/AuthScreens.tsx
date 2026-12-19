@@ -259,6 +259,8 @@ export function VerifyBanner(props: {
 export function LoginForm(props: {
   onSubmit: (email: string, password: string) => Promise<void>;
   onSignup: () => void;
+  /** TLP-008: the way back in without the authenticator. */
+  onLostMfa?: () => void;
   initialError?: string;
 }) {
   const [email, setEmail] = useState('');
@@ -293,6 +295,9 @@ export function LoginForm(props: {
         <ErrorText>{error}</ErrorText>
         <button className="primary block" disabled={busy}>{busy ? <Spinner label="Deriving your keys…" /> : 'Continue'}</button>
       </form>
+      {props.onLostMfa && (
+        <p className="switch"><button className="link" onClick={props.onLostMfa}>Lost my authenticator</button></p>
+      )}
       <p className="switch">New to TLPass? <button className="link" onClick={props.onSignup}>Create an account</button></p>
     </Card>
   );

@@ -104,6 +104,19 @@ export async function totpMatches(secret: string, code: string, now = Date.now()
  * A stand-in for Cognito when running against tlpass-api's cmd/local. It checks real
  * TOTP codes for a fixed key and keeps accounts in memory. Never used in a deployed build.
  */
+interface OfflineAccount {
+  authHash: string;
+  mfa: boolean;
+  /** The authenticator secret of the last setup (older accounts use OFFLINE_TOTP_SECRET). */
+  secret?: string;
+}
+
+/** A random 32-character base32 TOTP secret, like the one Cognito hands out. */
+function newTotpSecret(): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  return [...crypto.getRandomValues(new Uint8Array(32))].map((b) => alphabet[b % 32]).join('');
+}
+
 export class OfflineAuth implements AuthClient {
   private current: string | null = null;
   /** A new id per sign-in, sent as X-Local-Session: cmd/local's stand-in for origin_jti (TLP-009). */
@@ -113,11 +126,11 @@ export class OfflineAuth implements AuthClient {
    * The test accounts live in localStorage, like Cognito's user list, so they outlive the page
    * reload that logout does and are shared by every tab. Only the offline build has them.
    */
-  private accounts(): Record<string, { authHash: string; mfa: boolean }> {
+  private accounts(): Record<string, OfflineAccount> {
     return JSON.parse(localStorage.getItem(OFFLINE_ACCOUNTS_KEY) ?? '{}');
   }
 
-  private save(email: string, account: { authHash: string; mfa: boolean }) {
+  private save(email: string, account: OfflineAccount) {
     localStorage.setItem(OFFLINE_ACCOUNTS_KEY, JSON.stringify({ ...this.accounts(), [email]: account }));
   }
 
@@ -131,18 +144,36 @@ export class OfflineAuth implements AuthClient {
     });
     if (!res.ok && res.status !== 409) throw new AuthError('other', `local sign-up failed: ${res.status}`);
     this.save(email, { authHash, mfa: false });
+    // cmd/local stands in for Cognito in the lost MFA device paths, so it needs the Auth Hash.
+    await fetch(`${config.apiUrl}/local/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, authHash }),
+    }).catch(() => undefined);
   }
 
   async signIn(email: string, authHash: string): Promise<SignInStep> {
-    const account = this.accounts()[email];
+    let account = this.accounts()[email];
     if (!account || account.authHash !== authHash) throw new AuthError('credentials');
+    // A lost MFA device reset (TLP-008) turned the authenticator off in cmd/local.
+    const res = await fetch(`${config.apiUrl}/local/mfa`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email }),
+    }).catch(() => null);
+    if (res?.ok && ((await res.json()) as { reset?: boolean }).reset) {
+      account = { ...account, mfa: false };
+      this.save(email, account);
+    }
+    // Like Cognito, each setup has its own secret, so an old authenticator stops working.
+    const secret = account.mfa ? (account.secret ?? OFFLINE_TOTP_SECRET) : newTotpSecret();
     const submit = async (code: string) => {
-      if (!(await totpMatches(OFFLINE_TOTP_SECRET, code))) throw new AuthError('code');
-      this.save(email, { ...account, mfa: true });
+      if (!(await totpMatches(secret, code))) throw new AuthError('code');
+      this.save(email, { ...this.accounts()[email], mfa: true, secret });
       this.current = email;
       this.session = crypto.randomUUID();
     };
-    return account.mfa ? { kind: 'mfa', submit } : { kind: 'mfaSetup', secret: OFFLINE_TOTP_SECRET, submit };
+    return account.mfa ? { kind: 'mfa', submit } : { kind: 'mfaSetup', secret, submit };
   }
 
   async idToken() {
