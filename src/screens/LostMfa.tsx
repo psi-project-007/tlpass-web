@@ -110,7 +110,8 @@ export function LostMfa({
  */
 export function ResetCancel({ cancel, onLogin }: { cancel: (link: string) => Promise<boolean>; onLogin: () => void }) {
   const link = useMemo(() => window.location.hash.replace(/^#/, ''), []);
-  const [state, setState] = useState<'ready' | 'busy' | 'done' | 'invalid' | 'error'>(link ? 'ready' : 'invalid');
+  const [state, setState] = useState<'ready' | 'busy' | 'done' | 'invalid' | 'error' | 'refused'>(link ? 'ready' : 'invalid');
+  const [refusal, setRefusal] = useState('');
 
   // The address no longer needs the link once it is read.
   useEffect(() => {
@@ -121,8 +122,12 @@ export function ResetCancel({ cancel, onLogin }: { cancel: (link: string) => Pro
     setState('busy');
     try {
       setState((await cancel(link)) ? 'done' : 'invalid');
-    } catch {
-      setState('error');
+    } catch (err) {
+      // The server's refusal (the reset is already running) is final; anything else may pass.
+      if (err instanceof ResetCancelError) {
+        setRefusal(err.message);
+        setState('refused');
+      } else setState('error');
     }
   };
 
@@ -133,6 +138,14 @@ export function ResetCancel({ cancel, onLogin }: { cancel: (link: string) => Pro
           Your authenticator keeps working. If you did not ask for the reset, change your master password; if it was a recovery,
           someone has your recovery key, so create a new one in Settings.
         </p>
+        <div className="actions end"><button className="primary" onClick={onLogin}>Log in</button></div>
+      </Card>
+    );
+  }
+  if (state === 'refused') {
+    return (
+      <Card title="Reset not cancelled" subtitle="It can no longer be stopped.">
+        <p role="alert">{refusal}</p>
         <div className="actions end"><button className="primary" onClick={onLogin}>Log in</button></div>
       </Card>
     );

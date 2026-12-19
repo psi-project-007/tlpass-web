@@ -552,7 +552,7 @@ export function App() {
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return false;
-      if (err instanceof ApiError && err.code === 'reset_completing') throw new Error(RESET_COMPLETING);
+      if (err instanceof ApiError && err.code === 'reset_completing') throw new ResetCancelError(RESET_COMPLETING);
       throw err;
     }
   };
