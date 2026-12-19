@@ -147,6 +147,20 @@ export const api = {
     request<{ reset: 'done' } | { reset: 'pending'; completesAt: string }>('POST', '/mfa/reset', body, false),
   /** TLP-008: the emailed cancel link, no sign-in. 404 invalid_link when nothing waits for it. */
   cancelResetByLink: (token: string) => request<{ cancelled: string }>('POST', '/reset/cancel', { token }, false),
+  /**
+   * TLP-038 forgot master password, no sign-in. start always answers 202. verify needs the
+   * emailed code and the recovery key's verifier: 400 invalid_code, 410 code_expired, 429
+   * code_locked, 403 wrong_recovery_key, 429 recovery_blocked. mfa returns the recovery slot only
+   * for a right authenticator code: 400 invalid_mfa_code, 429 mfa_locked. complete stores the
+   * new master slot and Auth Hash and ends every session.
+   */
+  recoveryStart: (email: string) => request<void>('POST', '/recovery/start', { email }, false),
+  recoveryVerify: (body: { email: string; code: string; verifier: string }) =>
+    request<{ recoveryToken: string }>('POST', '/recovery/verify', body, false),
+  recoveryMfa: (body: { recoveryToken: string; code: string }) =>
+    request<{ kdf: KdfSettings; slots: { recovery: string } }>('POST', '/recovery/mfa', body, false),
+  recoveryComplete: (body: { recoveryToken: string; kdf: KdfSettings; masterSlot: string; authHash: string }) =>
+    request<void>('POST', '/recovery/complete', body, false),
   /** TLP-008: cancels the pending reset from a signed-in device. 404 nothing_pending. */
   cancelPendingReset: () => request<void>('DELETE', '/profile/pending-reset'),
   /**

@@ -1,3 +1,4 @@
+import type { KdfSettings } from '@psi-project-007/tlpass-crypto';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { ApiError, api, setUnauthorizedHandler, type PendingReset, type Profile } from './lib/api';
@@ -14,7 +15,8 @@ import {
 } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
-import { createVault, deriveKeys, newRecoveryKey, recoveryVerifier } from './lib/keys';
+import { createVault, deriveKeys, newRecoveryKey, recoveredMasterSlot, recoveryKeys, recoveryVerifier } from './lib/keys';
+import { ForgotPassword } from './screens/ForgotPassword';
 import { LostMfa, ResetBanner, ResetCancel, resetTime } from './screens/LostMfa';
 import { DeleteAccount, Goodbye } from './screens/DeleteAccount';
 import { decryptAll } from './vault/load';
@@ -51,7 +53,8 @@ type Screen =
   | { name: 'deleteAccount' }
   | { name: 'goodbye' }
   | { name: 'lostMfa' }
-  | { name: 'resetCancel' };
+  | { name: 'resetCancel' }
+  | { name: 'forgotPassword' };
 
 /**
  * The one login message (TLP-004): a wrong email, password or code, a throttled /prelogin or a
@@ -69,6 +72,8 @@ export const WRONG_UNLOCK_LOGOUT = 'Too many wrong master passwords. For your sa
 /** TLP-008: the same answer for a wrong email, password or recovery key. */
 export const RESET_REFUSED = 'Email, master password or recovery key is not right.';
 /** TLP-008: after 5 wrong recovery keys in a row. */
+/** TLP-038: a wrong recovery key on 'forgot master password'. */
+export const WRONG_RECOVERY_KEY = 'That recovery key is not right.';
 export const RECOVERY_BLOCKED = 'Too many wrong recovery keys. For your safety this is blocked for an hour; we emailed you about it.';
 export const REAUTH_LOGOUT = 'Log in again to change your master password.';
 /** Shown on /login when the answer to a master password change was lost (TLP-007). */
@@ -121,6 +126,7 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   goodbye: '/goodbye',
   lostMfa: '/lost-mfa',
   resetCancel: '/reset/cancel',
+  forgotPassword: '/recover',
 };
 
 /** Screens that need no state, so they open straight from their URL. */
@@ -130,11 +136,12 @@ const PUBLIC: Partial<Record<string, Screen>> = {
   '/login': { name: 'login' },
   '/lost-mfa': { name: 'lostMfa' },
   '/reset/cancel': { name: 'resetCancel' },
+  '/recover': { name: 'forgotPassword' },
   '/goodbye': { name: 'goodbye' },
 };
 
 /** Pages that work without a sign-in, so a new page does not try to resume one first. */
-const NO_RESUME = new Set(['/login', '/signup', '/lost-mfa', '/reset/cancel', '/goodbye']);
+const NO_RESUME = new Set(['/login', '/signup', '/lost-mfa', '/reset/cancel', '/goodbye', '/recover']);
 
 /**
  * TLP-016: a new page (reopened browser, reload, typed address) holds no keys, only the refresh
@@ -395,6 +402,92 @@ export function App() {
       setScreen({ name: 'login', error: 'Two-step login was reset. Log in to set up your new authenticator.' });
     }
     return null;
+  };
+
+  /**
+   * Forgot master password (TLP-038). The steps keep what they prove here, never in the UI:
+   * the token from the email code and recovery key, the key that opens the recovery slot, and
+   * the slot the server releases only after the authenticator code. The new master password
+   * wraps the same Vault Key, so every entry stays as it is; then the usual login (with a new
+   * authenticator code) opens the vault, which first asks for a new recovery key (TLP-040).
+   */
+  const forgot = useRef<{
+    email: string;
+    token: string;
+    slotKey: CryptoKey;
+    slot?: { kdf: KdfSettings; recovery: string };
+  } | null>(null);
+
+  const forgotStart = async (mail: string) => {
+    try {
+      await api.recoveryStart(mail);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 400) throw new Error('Enter the email of your account.');
+      throw new Error('Something went wrong. Try again.');
+    }
+  };
+
+  const forgotVerify = async (mail: string, code: string, words: string[]) => {
+    const keys = await recoveryKeys(words);
+    let token: string;
+    try {
+      token = (await api.recoveryVerify({ email: mail, code, verifier: keys.verifier })).recoveryToken;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === 'invalid_code') throw new Error('That code is not right. Check the email and try again.');
+        if (err.code === 'code_expired') throw new Error('That code has expired. Send a new code.');
+        if (err.code === 'code_locked') throw new Error('Too many wrong codes. Send a new code.');
+        if (err.code === 'wrong_recovery_key') throw new Error(WRONG_RECOVERY_KEY);
+        if (err.code === 'recovery_blocked') throw new Error(RECOVERY_BLOCKED);
+      }
+      throw new Error('Something went wrong. Try again.');
+    }
+    forgot.current = { email: mail, token, slotKey: keys.slotKey };
+  };
+
+  const forgotMfa = async (code: string) => {
+    const f = forgot.current;
+    if (!f) throw new Error('Start again from the first step.');
+    let res;
+    try {
+      res = await api.recoveryMfa({ recoveryToken: f.token, code });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === 'invalid_mfa_code') throw new Error('That code did not work. Wait for the next one and try again.');
+        if (err.code === 'mfa_locked') throw new Error('Too many wrong codes. Start again from the first step.');
+        if (err.code === 'invalid_token') throw new Error('This recovery has expired. Start again from the first step.');
+        if (err.code === 'no_mfa_device') throw new Error('This account has no authenticator set up, so it cannot be recovered this way.');
+      }
+      throw new Error('Something went wrong. Try again.');
+    }
+    f.slot = { kdf: res.kdf, recovery: res.slots.recovery };
+  };
+
+  const forgotComplete = async (password: string) => {
+    const f = forgot.current;
+    if (!f?.slot) throw new Error('Start again from the first step.');
+    const keys = await deriveKeys(password, f.email, f.slot.kdf);
+    let masterSlot: string;
+    try {
+      masterSlot = await recoveredMasterSlot(f.slot.recovery, f.slotKey, keys.wrappingKey);
+    } catch {
+      throw new Error('Your recovery key does not open this vault.');
+    }
+    try {
+      await api.recoveryComplete({ recoveryToken: f.token, kdf: f.slot.kdf, masterSlot, authHash: keys.authHash });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'invalid_token') {
+        throw new Error('This recovery has expired. Start again from the first step.');
+      }
+      throw new Error('Something went wrong. Try again.');
+    }
+    forgot.current = null;
+    await auth.passwordChanged(f.email, keys.authHash);
+    try {
+      await login(f.email, password);
+    } catch {
+      setScreen({ name: 'login', error: 'Your master password was changed. Log in with the new one.' });
+    }
   };
 
   /** TLP-008: the emailed link; false when nothing waits for it. */
@@ -1037,6 +1130,20 @@ export function App() {
           initialError={screen.error}
           onSignup={() => setScreen({ name: 'signup' })}
           onLostMfa={() => setScreen({ name: 'lostMfa' })}
+          onForgotPassword={() => setScreen({ name: 'forgotPassword' })}
+        />
+      );
+    case 'forgotPassword':
+      return (
+        <ForgotPassword
+          onStart={forgotStart}
+          onVerify={forgotVerify}
+          onMfa={forgotMfa}
+          onComplete={forgotComplete}
+          onBack={() => {
+            forgot.current = null;
+            setScreen({ name: 'login' });
+          }}
         />
       );
     case 'lostMfa':

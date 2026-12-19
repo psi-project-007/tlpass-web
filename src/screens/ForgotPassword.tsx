@@ -1,0 +1,188 @@
+import { useState, type FormEvent } from 'react';
+import { isBreached } from '../auth/breachCheck';
+import { checkRules } from '../auth/passwordRules';
+import { Card, ErrorText, Field, PasswordInput, RuleList, Spinner, StrengthMeter } from '../components/ui';
+import { WordInput, type WordInputState } from '../recovery/WordInput';
+
+const ALL_WORDS = Array.from({ length: 12 }, (_, i) => i);
+
+export type ForgotStep = 'email' | 'key' | 'mfa' | 'password';
+
+/**
+ * /recover (TLP-038, TPASS-224): 'Forgot master password'. Four steps, each shown only after
+ * the one before passed: an emailed code, the recovery key, an authenticator code, then a new
+ * master password that meets the rules, passes the breach check and is confirmed. Only the
+ * recovery key's verifier leaves the browser; the Vault Key is wrapped again here under the
+ * new password. Each handler throws an Error whose message is shown.
+ */
+export function ForgotPassword({
+  onStart,
+  onVerify,
+  onMfa,
+  onComplete,
+  onBack,
+}: {
+  onStart: (email: string) => Promise<void>;
+  onVerify: (email: string, code: string, words: string[]) => Promise<void>;
+  onMfa: (code: string) => Promise<void>;
+  onComplete: (password: string) => Promise<void>;
+  onBack: () => void;
+}) {
+  const [step, setStep] = useState<ForgotStep>('email');
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [words, setWords] = useState<WordInputState>({ words: [], complete: false });
+  const [mfa, setMfa] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [resent, setResent] = useState(false);
+
+  /** Runs one step; the error message stays on the same step. */
+  const run = async (label: string, work: () => Promise<void>, next?: ForgotStep) => {
+    setError('');
+    setBusy(label);
+    try {
+      await work();
+      if (next) setStep(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong. Try again.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const rules = checkRules(password);
+  const mismatch = confirm !== '' && password !== confirm;
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    switch (step) {
+      case 'email':
+        if (!email.includes('@')) return setError('Enter the email of your account.');
+        return void run('Sending a code…', () => onStart(email.trim()), 'key');
+      case 'key':
+        if (code.length !== 6 || !words.complete) return setError('Enter the 6-digit code and all 12 recovery words.');
+        return void run('Checking your recovery key…', () => onVerify(email.trim(), code, words.words as string[]), 'mfa');
+      case 'mfa':
+        if (mfa.length !== 6) return setError('Enter the 6-digit code from your authenticator app.');
+        return void run('Checking the code…', () => onMfa(mfa), 'password').finally(() => setMfa(''));
+      case 'password':
+        if (!rules.allMet || password !== confirm) return;
+        return void run('Checking known data breaches…', async () => {
+          let breached: boolean;
+          try {
+            breached = await isBreached(password);
+          } catch {
+            throw new Error("We couldn't check known data breaches. Check your connection and try again.");
+          }
+          if (breached) throw new Error('This password appears in a known data breach. Choose a different master password.');
+          setBusy('Setting your new master password…');
+          await onComplete(password);
+        });
+    }
+  };
+
+  const resend = () =>
+    void run('Sending a new code…', async () => {
+      await onStart(email.trim());
+      setResent(true);
+    });
+
+  const button = (label: string, disabled = false) => (
+    <button className="primary block" disabled={!!busy || disabled}>{busy ? <Spinner label={busy} /> : label}</button>
+  );
+  const digits = (value: string, set: (v: string) => void, label: string, name: string) => (
+    <Field label={label}>
+      <input
+        value={value}
+        name={name}
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        maxLength={6}
+        autoFocus
+        onChange={(e) => set(e.target.value.replace(/\D/g, ''))}
+      />
+    </Field>
+  );
+
+  return (
+    <Card title="Forgot master password" subtitle={SUBTITLES[step]}>
+      <ol className="steps muted small" aria-label="Steps">
+        {(['email', 'key', 'mfa', 'password'] as const).map((s, i) => (
+          <li key={s} aria-current={s === step ? 'step' : undefined}>{i + 1}. {STEP_NAMES[s]}</li>
+        ))}
+      </ol>
+      <form onSubmit={submit} noValidate>
+        {step === 'email' && (
+          <>
+            <Field label="Email">
+              <input type="email" value={email} autoComplete="username" autoFocus onChange={(e) => setEmail(e.target.value)} />
+            </Field>
+            <p className="muted small">
+              You need your 12-word recovery key and your authenticator app. Nobody, not even TLPass, can open your vault without them.
+            </p>
+            <ErrorText>{error}</ErrorText>
+            {button('Send code')}
+          </>
+        )}
+        {step === 'key' && (
+          <>
+            <p role="status">If {email.trim()} has an account, we sent it a 6-digit code. It works for 15 minutes.</p>
+            {digits(code, setCode, 'Code from the email', 'email-code')}
+            <fieldset className="plain">
+              <legend className="field-label">Recovery key</legend>
+              <WordInput positions={ALL_WORDS} onChange={setWords} />
+            </fieldset>
+            <ErrorText>{error}</ErrorText>
+            {button('Check recovery key')}
+            <p className="switch">
+              {resent ? 'A new code is on its way.' : <button type="button" className="link" onClick={resend} disabled={!!busy}>Send a new code</button>}
+            </p>
+          </>
+        )}
+        {step === 'mfa' && (
+          <>
+            {digits(mfa, setMfa, 'Code from your authenticator app', 'mfa-code')}
+            <ErrorText>{error}</ErrorText>
+            {button('Check code')}
+          </>
+        )}
+        {step === 'password' && (
+          <>
+            <Field label="New master password">
+              <PasswordInput value={password} onChange={setPassword} name="next" autoComplete="new-password" autoFocus />
+            </Field>
+            <StrengthMeter password={password} />
+            <RuleList password={password} />
+            <Field label="Confirm new master password">
+              <PasswordInput value={confirm} onChange={setConfirm} name="confirm" autoComplete="new-password" />
+            </Field>
+            {mismatch && <ErrorText>The two passwords do not match.</ErrorText>}
+            <p className="muted small">
+              We check it against known breaches using k-anonymity: only the first 5 characters of its SHA-1 hash leave this browser.
+            </p>
+            <ErrorText>{error}</ErrorText>
+            {button('Set new master password', !rules.allMet || password !== confirm)}
+          </>
+        )}
+      </form>
+      <p className="switch"><button className="link" onClick={onBack} disabled={!!busy}>Back to log in</button></p>
+    </Card>
+  );
+}
+
+const STEP_NAMES: Record<ForgotStep, string> = {
+  email: 'Email',
+  key: 'Recovery key',
+  mfa: 'Authenticator',
+  password: 'New password',
+};
+
+const SUBTITLES: Record<ForgotStep, string> = {
+  email: 'Get back in with your recovery key. Your entries stay as they are.',
+  key: 'Prove the email is yours and enter your recovery key.',
+  mfa: 'Enter a code from your authenticator app.',
+  password: 'Choose a new master password.',
+};

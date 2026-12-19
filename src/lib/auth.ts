@@ -176,6 +176,12 @@ export class OfflineAuth implements AuthClient {
       this.save(email, { ...this.accounts()[email], mfa: true, secret });
       this.current = email;
       this.session = crypto.randomUUID();
+      // cmd/local checks this authenticator's codes in 'forgot master password' (TLP-038).
+      await fetch(`${config.apiUrl}/local/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email, authHash, secret }),
+      }).catch(() => undefined);
     };
     return account.mfa ? { kind: 'mfa', submit } : { kind: 'mfaSetup', secret, submit };
   }
