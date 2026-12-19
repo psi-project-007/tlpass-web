@@ -280,6 +280,20 @@ describe('wrong unlock limit (TPASS-175)', () => {
     expect(order).toEqual(['reset reset-from-other-tab', 'failed']);
   });
 
+  it("keeps another tab's reset ahead of its own after a right password here", async () => {
+    const user = await loginAndLock();
+    const other = new BroadcastChannel('tlpass');
+    other.postMessage({ type: 'unlocked', reset: 'reset-from-other-tab' });
+    other.close();
+    await new Promise((r) => setTimeout(r, 50));
+    const sent: string[] = [];
+    m.reportUnlockSucceeded.mockImplementation(async (id: string) => void sent.push(id));
+    await unlockWith(user, PASSWORD);
+    expect(await screen.findByText('Bank')).toBeInTheDocument();
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[0]).toBe('reset-from-other-tab');
+  });
+
   it('sends failures that did not reach the server with the next one, so they still count', async () => {
     const user = await loginAndLock();
     m.reportUnlockFailed.mockRejectedValue(new Error('offline'));
