@@ -160,6 +160,9 @@ export function ResetCancel({ cancel, onLogin }: { cancel: (link: string) => Pro
   );
 }
 
+/** A cancel the server refused for a reason the banner shows as it is (its message). */
+export class ResetCancelError extends Error {}
+
 /** TLP-008: shown above the vault on every signed-in device while a reset is pending. */
 export function ResetBanner({
   completesAt,
@@ -181,8 +184,8 @@ export function ResetBanner({
     setError('');
     try {
       await onCancel();
-    } catch {
-      setError('Could not cancel. Try again.');
+    } catch (err) {
+      setError(err instanceof ResetCancelError ? err.message : 'Could not cancel. Try again.');
       setBusy(false);
     }
   };

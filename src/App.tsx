@@ -17,7 +17,7 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys, newRecoveryKey, recoveredMasterSlot, recoveryKeys, recoveryVerifier } from './lib/keys';
 import { ForgotPassword } from './screens/ForgotPassword';
-import { LostMfa, ResetBanner, ResetCancel, resetTime } from './screens/LostMfa';
+import { LostMfa, ResetBanner, ResetCancel, ResetCancelError, resetTime } from './screens/LostMfa';
 import { DeleteAccount, Goodbye } from './screens/DeleteAccount';
 import { decryptAll } from './vault/load';
 import { ConflictError, editBase, editedChangedAt, touchDebouncer, touchLastUsed } from './vault/save';
@@ -71,7 +71,9 @@ export const MAX_WRONG_UNLOCKS = 5;
 export const WRONG_UNLOCK_LOGOUT = 'Too many wrong master passwords. For your safety you were logged out. Log in again.';
 /** Shown on /login when the sign-in for a master password change could not finish (TLP-007). */
 /** TLP-008: the same answer for a wrong email, password or recovery key. */
-export const RESET_REFUSED = 'Email, master password or recovery key is not right.';
+export /** 409 reset_completing: the wait is over and the reset's steps are running (TLP-039). */
+const RESET_COMPLETING = 'The wait is over and the reset is running now, so it can no longer be cancelled.';
+const RESET_REFUSED = 'Email, master password or recovery key is not right.';
 /** TLP-008: after 5 wrong recovery keys in a row. */
 /** TLP-038: a wrong recovery key on 'forgot master password'. */
 export const WRONG_RECOVERY_KEY = 'That recovery key is not right.';
@@ -550,6 +552,7 @@ export function App() {
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return false;
+      if (err instanceof ApiError && err.code === 'reset_completing') throw new Error(RESET_COMPLETING);
       throw err;
     }
   };
@@ -559,6 +562,7 @@ export function App() {
     try {
       await api.cancelPendingReset();
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'reset_completing') throw new ResetCancelError(RESET_COMPLETING);
       if (!(err instanceof ApiError && err.status === 404)) throw err;
     }
     setPendingReset(null);
