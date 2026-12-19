@@ -936,7 +936,8 @@ export function App() {
       // In the background and silent: a failure only means 'last used' is not updated.
       const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id) ?? entry;
       const touch = touchLastUsed({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, latest)
-        .then((saved) => vaultStore.setEntries(key, (all) => all.map((e) => (e.id === saved.id ? saved : e))))
+        // A poll may have merged a newer version meanwhile: keep it.
+        .then((saved) => vaultStore.setEntries(key, (all) => replaceIfNewer(all, saved)))
         .catch(() => undefined)
         .finally(() => pendingTouch.current.delete(entry.id));
       pendingTouch.current.set(entry.id, touch);
@@ -998,7 +999,10 @@ export function App() {
   }, [loadEntries, logout]);
   // No polls on the master password form: its step-up ends this sign-in for a moment, and a
   // poll then would get 401 and log out (TLP-007).
-  const polling = unlocked && screen.name !== 'masterPassword' && screen.name !== 'deleteAccount';
+  // The screens that replace the sign-in (a fresh sign-in may leave it signed out for a retry)
+  // do not poll; they still auto-lock.
+  const polling =
+    unlocked && screen.name !== 'masterPassword' && screen.name !== 'deleteAccount' && screen.name !== 'recoveryReauth';
   useEffect(() => (polling ? startPolling(syncNow) : undefined), [polling, syncNow]);
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
@@ -1064,8 +1068,8 @@ export function App() {
    * typo changes nothing; then a fresh sign-in with the MFA code. The Vault Key is wrapped
    * again under the new password in this browser (entries are not touched) and sent with both
    * Auth Hashes. Every other sign-in ends; this one stays. Resolves to the steps the server
-   * could not finish after the change ("sessions", "email"), or null when the page is logging
-   * out.
+   * could not finish after the change ("sessions", "email"; "unconfirmed" when the answer was
+   * lost and only the stored slot shows the change), or null when the page is logging out.
    */
   const changeMasterPassword = async (current: string, next: string, code: string): Promise<string[] | null> => {
     const profile = vaultStore.profile;
@@ -1094,7 +1098,9 @@ export function App() {
       // pending (Cognito has it, and a login with the new password finishes the change).
       const now = await api.getProfile().catch(() => null);
       if (now?.slots.master === masterSlot) {
-        changed = now;
+        // The slot proves the password change only: whether the other sign-ins ended and the
+        // email went out is unknown.
+        changed = { ...now, incomplete: ['unconfirmed'] };
       } else if (now && now.slots.masterPending !== masterSlot) {
         applyProfile(now);
         throw new Error('The change did not go through. Your current master password still works; try again.');

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Card, ErrorText, Field, PasswordInput, Spinner } from '../components/ui';
+import { ApiError } from '../lib/api';
 
 /**
  * /settings/delete-account (TLP-011, TPASS-159). The warning first: deletion is permanent, and
@@ -47,9 +48,15 @@ export function DeleteAccount({
     setBusy('Deleting your account…');
     try {
       await onDelete();
-    } catch {
-      setError('The account could not be deleted. Check your connection and try again.');
+    } catch (err) {
       setBusy('');
+      if (err instanceof ApiError && err.code === 'reauth_required') {
+        // The fresh sign-in is over 5 minutes old: a retry cannot work, so confirm again.
+        setVerified(false);
+        setError('It has been more than 5 minutes since you confirmed it was you. Enter your master password and a new code again.');
+        return;
+      }
+      setError('The account could not be deleted. Check your connection and try again.');
     }
   };
 

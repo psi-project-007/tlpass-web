@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { DeleteAccount, Goodbye } from './DeleteAccount';
+import { ApiError } from '../lib/api';
 
 // TPASS-159 (TLP-011). Fake data only.
 afterEach(cleanup);
@@ -54,6 +55,23 @@ describe('DeleteAccount', () => {
     expect(await screen.findByText('The account could not be deleted. Check your connection and try again.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Keep my account' }));
     expect(onCancel).toHaveBeenCalled();
+  });
+
+  it('goes back to the password and code when the fresh sign-in ran out', async () => {
+    const onVerify = vi.fn(async () => true);
+    const onDelete = vi.fn(async () => { throw new ApiError(403, 'reauth_required'); });
+    render(<DeleteAccount onVerify={onVerify} onDelete={onDelete} onCancel={vi.fn()} />);
+    fill();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Delete my account' }));
+    expect(await screen.findByText(/more than 5 minutes since you confirmed it was you/)).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    fill();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await screen.findByRole('alertdialog');
+    expect(onVerify).toHaveBeenCalledTimes(2);
   });
 
   it('shows a wrong password and stays on the form', async () => {
