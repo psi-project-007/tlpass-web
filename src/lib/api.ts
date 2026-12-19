@@ -147,6 +147,11 @@ export const api = {
   cancelResetByLink: (token: string) => request<{ cancelled: string }>('POST', '/reset/cancel', { token }, false),
   /** TLP-008: cancels the pending reset from a signed-in device. 404 nothing_pending. */
   cancelPendingReset: () => request<void>('DELETE', '/profile/pending-reset'),
+  /**
+   * TLP-011: deletes the account and everything in it. Needs a sign-in with MFA in the last 5
+   * minutes (403 reauth_required). 204 when done; a failure can be sent again.
+   */
+  deleteAccount: () => request<void>('DELETE', '/account'),
   resendCode: (email: string) => request<void>('POST', '/verify-email/resend', { email }, false),
   getProfile: () => request<Profile>('GET', '/profile'),
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>

@@ -14,6 +14,7 @@ export function SettingsScreen({
   settings,
   onSave,
   onChangeMasterPassword,
+  onDeleteAccount,
   onBack,
   onSessions,
   onLock,
@@ -24,6 +25,8 @@ export function SettingsScreen({
   onSave: (next: Settings) => Promise<void>;
   /** Opens the master password change (TLP-007). */
   onChangeMasterPassword: () => void;
+  /** Opens /settings/delete-account (TLP-011). */
+  onDeleteAccount?: () => void;
   onBack: () => void;
   /** Opens /settings/sessions (TLP-009). */
   onSessions?: () => void;
@@ -89,6 +92,13 @@ export function SettingsScreen({
           </p>
           <button className="secondary" onClick={onChangeMasterPassword}>Change master password</button>
         </section>
+        {onDeleteAccount && (
+          <section className="panel" aria-labelledby="delete-heading">
+            <h2 id="delete-heading">Delete account</h2>
+            <p className="muted small">Deletes your account and every entry in it, for good.</p>
+            <button className="secondary danger" onClick={onDeleteAccount}>Delete account</button>
+          </section>
+        )}
       </main>
     </VaultLayout>
   );
