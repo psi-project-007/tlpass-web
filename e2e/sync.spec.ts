@@ -106,3 +106,41 @@ test('changes reach a second session on refresh, within a minute while open, and
   await expect(row(other, 'Fake Sync Mail edited')).toHaveCount(0, { timeout: 70_000 });
   await other.context().close();
 });
+
+// Mohamed (web #40, TPASS-51 AC2): this session still shows an entry in Trash, another device
+// restores it, then Empty Trash here. The server keeps the restored entry, and the next poll
+// shows it here again instead of leaving the list empty.
+test('an entry restored elsewhere survives Empty Trash from a stale Trash view', async ({ page, browser }) => {
+  test.setTimeout(180_000);
+  await stubBreachCheck(page);
+  const { email, key } = await signUpToVault(page);
+  await addEntry(page, 'Fake Restored Elsewhere');
+  await page.locator('.row', { hasText: 'Fake Restored Elsewhere' }).click();
+  await page.getByRole('button', { name: 'Move to Trash' }).click();
+  await page.getByRole('button', { name: /^Trash/ }).click();
+  await expect(row(page, 'Fake Restored Elsewhere')).toBeVisible();
+
+  const otherContext = await browser.newContext();
+  const offlineAccounts = await page.evaluate(() => localStorage.getItem('tlpass-offline-accounts'));
+  if (offlineAccounts) await otherContext.addInitScript((value) => localStorage.setItem('tlpass-offline-accounts', value), offlineAccounts);
+  const other = await otherContext.newPage();
+  await stubBreachCheck(other);
+  await logIn(other, email, key);
+  await other.getByRole('button', { name: /^Trash/ }).click({ timeout: 30_000 });
+  await other.locator('.row', { hasText: 'Fake Restored Elsewhere' }).click();
+  await other.getByRole('button', { name: 'Restore', exact: true }).click();
+  await other.getByRole('button', { name: /^All entries/ }).click();
+  await expect(row(other, 'Fake Restored Elsewhere')).toBeVisible();
+
+  // This page has not polled since: its Trash still lists the entry.
+  await page.getByRole('button', { name: 'Empty Trash' }).click();
+  await expect(page.getByText('Trash emptied.')).toBeVisible();
+  // Becoming visible again polls at once.
+  await setHidden(page, true);
+  await setHidden(page, false);
+  await page.getByRole('button', { name: /^All entries/ }).click();
+  await expect(row(page, 'Fake Restored Elsewhere')).toBeVisible({ timeout: 15_000 });
+  await other.getByRole('button', { name: 'Refresh' }).click();
+  await expect(row(other, 'Fake Restored Elsewhere')).toBeVisible();
+  await otherContext.close();
+});
