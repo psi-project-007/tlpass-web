@@ -5,8 +5,8 @@ import { auth } from './auth';
 export interface Profile {
   kdf: KdfSettings;
   /**
-   * masterPending is shown only after a master password change that stopped half-way while
-   * Cognito already had the new password: a login whose password fails master tries it (TLP-007).
+   * masterPending is a new master slot from a master password change that is running or
+   * stopped half-way: a login whose password fails master tries it (TLP-007).
    */
   slots: { master: string; recovery: string; masterPending?: string };
   settings: { autoLockMinutes: number; lockOnSleep: boolean };
@@ -14,6 +14,14 @@ export interface Profile {
   /** Empty until the email code is verified (TLP-002); entry saves are refused until then. */
   emailVerifiedAt: string;
   createdAt: string;
+  /** A timed reset waiting to complete (TLP-008): every signed-in device shows it, with a cancel. */
+  pendingReset?: PendingReset;
+}
+
+export interface PendingReset {
+  type: 'mfa';
+  startedAt: string;
+  completesAt: string;
 }
 
 export type Priority = 'high' | 'medium' | 'low';
@@ -134,6 +142,18 @@ export const api = {
   /** TLP-002: checks the emailed code. A wrong, expired or unknown one is 400 invalid_code. */
   verifyEmail: (email: string, code: string) => request<void>('POST', '/verify-email', { email, code }, false),
   /** Sends a new code that replaces the old one. Always 202, known email or not. */
+  /**
+   * TLP-008, no sign-in: with the recovery key's verifier the TOTP device is turned off at once
+   * ({reset: 'done'}); without it a reset is started that completes later ({reset: 'pending'}).
+   * 403 reset_refused for any wrong detail, 409 reset_pending (with completesAt), 429
+   * recovery_blocked after 5 wrong keys.
+   */
+  resetMfa: (body: { email: string; authHash: string; verifier?: string }) =>
+    request<{ reset: 'done' } | { reset: 'pending'; completesAt: string }>('POST', '/mfa/reset', body, false),
+  /** TLP-008: the emailed cancel link, no sign-in. 404 invalid_link when nothing waits for it. */
+  cancelResetByLink: (token: string) => request<{ cancelled: string }>('POST', '/reset/cancel', { token }, false),
+  /** TLP-008: cancels the pending reset from a signed-in device. 404 nothing_pending. */
+  cancelPendingReset: () => request<void>('DELETE', '/profile/pending-reset'),
   resendCode: (email: string) => request<void>('POST', '/verify-email/resend', { email }, false),
   getProfile: () => request<Profile>('GET', '/profile'),
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>

@@ -33,3 +33,8 @@ export async function createVault(wrappingKey: CryptoKey) {
     profile: { kdf: { ...DEFAULT_KDF_SETTINGS }, slots, recoveryVerifier: recovery.verifier },
   };
 }
+
+/** The recovery key's verifier (TLP-008): the only part of the 12 words that leaves the browser. */
+export async function recoveryVerifier(words: string[]): Promise<string> {
+  return (await deriveRecoveryKeys(words.join(' '))).verifier;
+}
