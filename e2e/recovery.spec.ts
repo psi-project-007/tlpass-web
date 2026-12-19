@@ -196,7 +196,9 @@ test('recovers with the recovery key: all three proofs, entries unchanged, other
 
   // The old master password no longer works; the new one does.
   await page.getByRole('button', { name: 'Log out' }).click();
-  await page.goto('/login');
+  // Logging out loads /login itself; a goto now could be cut off by that navigation.
+  await expect(page).toHaveURL(/\/login/, { timeout: 30_000 });
+  await expect(page.getByLabel('Email')).toBeVisible();
   await page.getByLabel('Email').fill(email);
   await page.locator('input[name=master]').fill(master);
   await page.getByRole('button', { name: 'Continue' }).click();
