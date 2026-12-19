@@ -100,29 +100,159 @@ export function SignupForm(props: {
   );
 }
 
+/** Shown for a wrong, expired or used-up code, and for an email without a pending code alike. */
+/** TLP-002 (TPASS-129 AC2): what a refused code shows; each screen also offers a new code. */
+export const CODE_WRONG = 'That code is wrong. Check it and try again, or send a new code.';
+export const CODE_EXPIRED = 'That code has expired. Send a new code.';
+export const CODE_LOCKED = 'Too many wrong tries for that code. Send a new code.';
+
 /**
- * The screen after signup, the same for a new and an already registered email (TLP-001).
- * Email verification (TLP-002) is deferred by DEC-024, so it leads on to two-step login setup.
+ * TLP-002: the screen after signup asks for the 6-digit code from the email. It looks the
+ * same for a new and an already registered email (TLP-001). A correct code verifies the
+ * email and goes on to two-step login setup; "Send a new code" replaces the old one.
  */
-export function VerifyEmail({ email, onContinue }: { email: string; onContinue: () => Promise<void> }) {
-  const [busy, setBusy] = useState(false);
+export function VerifyEmail(props: {
+  email: string;
+  verify: (code: string) => Promise<void>;
+  resend: () => Promise<void>;
+  onContinue: () => Promise<void>;
+  onLogin: () => void;
+}) {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const go = async () => {
+  const [note, setNote] = useState('');
+  const ready = /^\d{6}$/.test(code);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!ready) return;
     setError('');
-    setBusy(true);
+    setNote('');
+    setBusy('Checking the code…');
     try {
-      await onContinue();
+      await props.verify(code);
+    } catch (err) {
+      setBusy('');
+      setCode('');
+      return setError(err instanceof Error ? err.message : CODE_WRONG);
+    }
+    setBusy('Signing in…');
+    try {
+      await props.onContinue();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Try again.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const resend = async () => {
+    setError('');
+    setNote('');
+    setBusy('Sending a new code…');
+    try {
+      await props.resend();
+      setCode('');
+      setNote('If this email can be registered, a new code is on its way. Codes work for 24 hours.');
+    } catch {
+      setError('Could not send a new code. Check your connection and try again.');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  return (
+    <Card title="Check your inbox" subtitle={<>If <strong>{props.email}</strong> can be registered, we sent a 6-digit code to it. Enter it to verify your email.</>}>
+      <form onSubmit={submit} noValidate>
+        <Field label="Verification code">
+          <input
+            name="code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+            autoFocus
+          />
+        </Field>
+        <ErrorText>{error}</ErrorText>
+        {note && <p className="muted small" role="status">{note}</p>}
+        <button className="primary block" disabled={!ready || !!busy}>{busy ? <Spinner label={busy} /> : 'Verify email'}</button>
+      </form>
+      <p className="switch">
+        No code, or it expired? <button className="link" onClick={resend} disabled={!!busy}>Send a new code</button>
+      </p>
+      <p className="switch">Already verified? <button className="link" onClick={props.onLogin}>Log in</button></p>
+    </Card>
+  );
+}
+
+/**
+ * TLP-002 for an account that reached its vault without verifying (it took "Log in" on the
+ * code screen): the vault shows this until the email is verified, because saves are refused.
+ */
+export function VerifyBanner(props: {
+  email: string;
+  verify: (code: string) => Promise<void>;
+  resend: () => Promise<void>;
+  onVerified: () => void;
+}) {
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const run = async (fn: () => Promise<void>, done: () => void) => {
+    setError('');
+    setNote('');
+    setBusy(true);
+    try {
+      await fn();
+      done();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : CODE_WRONG);
     } finally {
       setBusy(false);
     }
   };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(() => props.verify(code), props.onVerified);
+  };
   return (
-    <Card title="Check your inbox" subtitle={<>If <strong>{email}</strong> can be registered, your account is ready. Email verification is not switched on yet, so you can continue straight to two-step login.</>}>
+    <section className="warning verify-banner" aria-label="Verify your email">
+      <p>
+        <strong>Verify your email to save entries.</strong> Enter the 6-digit code we sent to {props.email}.
+      </p>
+      <form onSubmit={submit} noValidate>
+        <Field label="Verification code">
+          <input
+            name="code"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            maxLength={6}
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+          />
+        </Field>
+        <button className="primary" disabled={!/^\d{6}$/.test(code) || busy}>Verify email</button>{' '}
+        <button
+          type="button"
+          className="link"
+          disabled={busy}
+          onClick={() =>
+            void run(props.resend, () => {
+              setCode('');
+              setNote('A new code is on its way. Codes work for 24 hours.');
+            })
+          }
+        >
+          Send a new code
+        </button>
+      </form>
       <ErrorText>{error}</ErrorText>
-      <button className="primary block" onClick={go} disabled={busy}>{busy ? <Spinner label="Signing in…" /> : 'Continue'}</button>
-    </Card>
+      {note && <p className="muted small" role="status">{note}</p>}
+    </section>
   );
 }
 
