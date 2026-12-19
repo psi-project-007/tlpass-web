@@ -411,14 +411,17 @@ export function App() {
     return r.sending;
   }, []);
   // A right password in another tab ends the row too: failures this tab had not reported yet
-  // came before it and must not count against the new allowance. Its own reset clears the
-  // server count; this tab only drops what it still holds.
+  // came before it and must not count against the new allowance. That tab's reset clears the
+  // server count, and this tab queues the same reset id, so its next failure cannot reach the
+  // server before that reset, even if the other tab's send is slow, fails or the tab closes.
+  // The server applies an id once, so the reset sent from both tabs counts once.
   useEffect(
     () =>
-      onUnlockedElsewhere(() => {
+      onUnlockedElsewhere((reset) => {
         const r = unlockReports.current;
         r.generation += 1;
         Object.assign(r, { server: 0, pending: [] });
+        if (reset && !r.resets.includes(reset)) r.resets = [...r.resets, reset];
       }),
     [],
   );
@@ -468,11 +471,12 @@ export function App() {
     // one, which clears the same count; a reset that does not arrive is sent again, with the
     // same id, before the next failure.
     const r = unlockReports.current;
-    r.resets = [...(r.sending ? r.resets.slice(0, 1) : []), crypto.randomUUID()];
+    const reset = crypto.randomUUID();
+    r.resets = [...(r.sending ? r.resets.slice(0, 1) : []), reset];
     r.generation += 1;
     Object.assign(r, { server: 0, pending: [] });
     void sendResets().catch(() => undefined);
-    announceUnlocked();
+    announceUnlocked(reset);
     // Settings changed on another device apply from this unlock on (TLP-015). The unlock itself
     // used the profile in memory; a failed refresh keeps the settings this tab already has.
     void api.getProfile().then(applyProfile, () => undefined);
