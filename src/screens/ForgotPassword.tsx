@@ -3,6 +3,7 @@ import { isBreached } from '../auth/breachCheck';
 import { checkRules } from '../auth/passwordRules';
 import { Card, ErrorText, Field, PasswordInput, RuleList, Spinner, StrengthMeter } from '../components/ui';
 import { WordInput, type WordInputState } from '../recovery/WordInput';
+import { resetTime } from './LostMfa';
 
 const ALL_WORDS = Array.from({ length: 12 }, (_, i) => i);
 
@@ -19,12 +20,16 @@ export function ForgotPassword({
   onStart,
   onVerify,
   onMfa,
+  onRequestWait,
   onComplete,
   onBack,
 }: {
   onStart: (email: string) => Promise<void>;
-  onVerify: (email: string, code: string, words: string[]) => Promise<void>;
+  /** Resolves to the next step: 'password' straight away after a waited recovery (TLP-039). */
+  onVerify: (email: string, code: string, words: string[]) => Promise<'mfa' | 'password'>;
   onMfa: (code: string) => Promise<void>;
+  /** TLP-039: the authenticator is lost too; resolves to when the wait ends. */
+  onRequestWait?: () => Promise<string>;
   onComplete: (password: string) => Promise<void>;
   onBack: () => void;
 }) {
@@ -38,6 +43,7 @@ export function ForgotPassword({
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [resent, setResent] = useState(false);
+  const [waitUntil, setWaitUntil] = useState('');
 
   /** Runs one step; the error message stays on the same step. */
   const run = async (label: string, work: () => Promise<void>, next?: ForgotStep) => {
@@ -64,7 +70,9 @@ export function ForgotPassword({
         return void run('Sending a code…', () => onStart(email.trim()), 'key');
       case 'key':
         if (code.length !== 6 || !words.complete) return setError('Enter the 6-digit code and all 12 recovery words.');
-        return void run('Checking your recovery key…', () => onVerify(email.trim(), code, words.words as string[]), 'mfa');
+        return void run('Checking your recovery key…', async () => {
+          setStep(await onVerify(email.trim(), code, words.words as string[]));
+        });
       case 'mfa':
         if (mfa.length !== 6) return setError('Enter the 6-digit code from your authenticator app.');
         return void run('Checking the code…', () => onMfa(mfa), 'password').finally(() => setMfa(''));
@@ -89,6 +97,30 @@ export function ForgotPassword({
       await onStart(email.trim());
       setResent(true);
     });
+
+  const requestWait = () =>
+    onRequestWait &&
+    void run('Requesting a recovery without your authenticator…', async () => {
+      setWaitUntil(await onRequestWait());
+    });
+
+  if (waitUntil) {
+    return (
+      <Card title="Recovery requested" subtitle="Without your authenticator, recovery waits 72 hours for your safety.">
+        <p role="status">
+          On {resetTime(waitUntil)} we email you that you can finish. Then come back here, enter a new email code and your recovery
+          key, choose a new master password and set up your new authenticator. Your old authenticator stops working then.
+        </p>
+        <p>
+          If you did not ask for this, cancel it with the link in the email we just sent, or from any device where you are logged
+          in.
+        </p>
+        <div className="actions end">
+          <button className="primary" onClick={onBack} autoFocus>Back to log in</button>
+        </div>
+      </Card>
+    );
+  }
 
   const button = (label: string, disabled = false) => (
     <button className="primary block" disabled={!!busy || disabled}>{busy ? <Spinner label={busy} /> : label}</button>
@@ -147,6 +179,11 @@ export function ForgotPassword({
             {digits(mfa, setMfa, 'Code from your authenticator app', 'mfa-code')}
             <ErrorText>{error}</ErrorText>
             {button('Check code')}
+            {onRequestWait && (
+              <p className="switch">
+                <button type="button" className="link" onClick={requestWait} disabled={!!busy}>I lost my authenticator too</button>
+              </p>
+            )}
           </>
         )}
         {step === 'password' && (

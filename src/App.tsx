@@ -427,11 +427,12 @@ export function App() {
     }
   };
 
-  const forgotVerify = async (mail: string, code: string, words: string[]) => {
+  /** Resolves to the next step: the authenticator code, or straight to the new password after a waited recovery (TLP-039). */
+  const forgotVerify = async (mail: string, code: string, words: string[]): Promise<'mfa' | 'password'> => {
     const keys = await recoveryKeys(words);
-    let token: string;
+    let res: Awaited<ReturnType<typeof api.recoveryVerify>>;
     try {
-      token = (await api.recoveryVerify({ email: mail, code, verifier: keys.verifier })).recoveryToken;
+      res = await api.recoveryVerify({ email: mail, code, verifier: keys.verifier });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.code === 'invalid_code') throw new Error('That code is not right. Check the email and try again.');
@@ -442,7 +443,30 @@ export function App() {
       }
       throw new Error('Something went wrong. Try again.');
     }
-    forgot.current = { email: mail, token, slotKey: keys.slotKey };
+    forgot.current = { email: mail, token: res.recoveryToken, slotKey: keys.slotKey };
+    if (res.waited && res.kdf && res.slots) {
+      forgot.current.slot = { kdf: res.kdf, recovery: res.slots.recovery };
+      return 'password';
+    }
+    return 'mfa';
+  };
+
+  /** TLP-039: the authenticator is lost too. Resolves to when the wait ends. */
+  const forgotRequestWait = async (): Promise<string> => {
+    const f = forgot.current;
+    if (!f) throw new Error('Start again from the first step.');
+    try {
+      const { completesAt } = await api.recoveryRequestWait(f.token);
+      forgot.current = null;
+      return completesAt;
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'reset_pending') {
+        const at = (err.body as { completesAt?: string } | undefined)?.completesAt;
+        throw new Error(at ? `A reset is already waiting. It completes on ${resetTime(at)}.` : 'A reset is already waiting.');
+      }
+      if (err instanceof ApiError && err.code === 'invalid_token') throw new Error('This recovery has expired. Start again from the first step.');
+      throw new Error('Something went wrong. Try again.');
+    }
   };
 
   const forgotMfa = async (code: string) => {
@@ -1139,6 +1163,7 @@ export function App() {
           onStart={forgotStart}
           onVerify={forgotVerify}
           onMfa={forgotMfa}
+          onRequestWait={forgotRequestWait}
           onComplete={forgotComplete}
           onBack={() => {
             forgot.current = null;
@@ -1217,7 +1242,14 @@ export function App() {
               onVerified={markVerified}
             />
           )}
-          {pendingReset && <ResetBanner completesAt={pendingReset.completesAt} onCancel={cancelPendingReset} />}
+          {pendingReset && (
+            <ResetBanner
+              completesAt={pendingReset.completesAt}
+              type={pendingReset.type}
+              ready={pendingReset.ready}
+              onCancel={cancelPendingReset}
+            />
+          )}
           <Vault email={email} entries={entries} actions={actions} />
           {idleWarning}
         </>
