@@ -22,8 +22,8 @@ export interface Profile {
 }
 
 export interface PendingReset {
-  /** 'recovery': a recovery without the authenticator (TLP-039). */
-  type: 'mfa' | 'recovery';
+  /** 'recovery': a recovery without the authenticator (TLP-039); 'startOver': TLP-042. */
+  type: 'mfa' | 'recovery' | 'startOver';
   startedAt: string;
   completesAt: string;
   /** A recovery whose wait is over (until readyUntil). */
@@ -169,8 +169,16 @@ export const api = {
     request<{ completesAt: string }>('POST', '/recovery/request-wait', { recoveryToken }, false),
   recoveryMfa: (body: { recoveryToken: string; code: string }) =>
     request<{ kdf: KdfSettings; slots: { recovery: string } }>('POST', '/recovery/mfa', body, false),
-  recoveryComplete: (body: { recoveryToken: string; kdf: KdfSettings; masterSlot: string; authHash: string }) =>
+  recoveryComplete: (body: { recoveryToken: string; kdf?: KdfSettings; masterSlot?: string; authHash: string }) =>
     request<void>('POST', '/recovery/complete', body, false),
+  /**
+   * TLP-042: the master password and the recovery key are both lost. With the authenticator
+   * code every entry is deleted at once (200 with a token that sets only the new password);
+   * without it the reset waits 72 hours (202 completesAt, 409 reset_pending). Once that wait is
+   * over and the account was emptied, the email code alone gives the token.
+   */
+  recoveryStartOver: (body: { email: string; code: string; mfaCode?: string }) =>
+    request<{ recoveryToken?: string; completesAt?: string }>('POST', '/recovery/start-over', body, false),
   /** TLP-008: cancels the pending reset from a signed-in device. 404 nothing_pending. */
   cancelPendingReset: () => request<void>('DELETE', '/profile/pending-reset'),
   /**

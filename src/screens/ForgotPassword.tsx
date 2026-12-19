@@ -7,7 +7,10 @@ import { resetTime } from './LostMfa';
 
 const ALL_WORDS = Array.from({ length: 12 }, (_, i) => i);
 
-export type ForgotStep = 'email' | 'key' | 'mfa' | 'password';
+export type ForgotStep = 'email' | 'key' | 'mfa' | 'startOver' | 'password';
+
+/** TLP-042: what a start-over request led to. */
+export type StartOverResult = { done: true } | { completesAt: string };
 
 /**
  * /recover (TLP-038, TPASS-224): 'Forgot master password'. Four steps, each shown only after
@@ -15,12 +18,18 @@ export type ForgotStep = 'email' | 'key' | 'mfa' | 'password';
  * master password that meets the rules, passes the breach check and is confirmed. Only the
  * recovery key's verifier leaves the browser; the Vault Key is wrapped again here under the
  * new password. Each handler throws an Error whose message is shown.
+ *
+ * Without the recovery key (TLP-042, TPASS-234) the only way back in is to start over: after a
+ * clear warning and a ticked box, the email code and the authenticator code delete every entry
+ * at once; without the authenticator the reset waits 72 hours. Then a new master password is
+ * set here, and the usual login sets up a new authenticator and a fresh vault and recovery key.
  */
 export function ForgotPassword({
   onStart,
   onVerify,
   onMfa,
   onRequestWait,
+  onStartOver,
   onComplete,
   onBack,
 }: {
@@ -30,6 +39,8 @@ export function ForgotPassword({
   onMfa: (code: string) => Promise<void>;
   /** TLP-039: the authenticator is lost too; resolves to when the wait ends. */
   onRequestWait?: () => Promise<string>;
+  /** TLP-042: the recovery key is lost too; the authenticator code is '' when it is lost. */
+  onStartOver?: (email: string, code: string, mfaCode: string) => Promise<StartOverResult>;
   onComplete: (password: string) => Promise<void>;
   onBack: () => void;
 }) {
@@ -44,6 +55,8 @@ export function ForgotPassword({
   const [error, setError] = useState('');
   const [resent, setResent] = useState(false);
   const [waitUntil, setWaitUntil] = useState('');
+  const [startingOver, setStartingOver] = useState(false);
+  const [understood, setUnderstood] = useState(false);
 
   /** Runs one step; the error message stays on the same step. */
   const run = async (label: string, work: () => Promise<void>, next?: ForgotStep) => {
@@ -76,6 +89,15 @@ export function ForgotPassword({
       case 'mfa':
         if (mfa.length !== 6) return setError('Enter the 6-digit code from your authenticator app.');
         return void run('Checking the code…', () => onMfa(mfa), 'password').finally(() => setMfa(''));
+      case 'startOver':
+        if (!onStartOver || !understood) return;
+        if (code.length !== 6) return setError('Enter the 6-digit code from the email.');
+        if (mfa !== '' && mfa.length !== 6) return setError('Enter the 6-digit code from your authenticator app, or leave it empty.');
+        return void run(mfa ? 'Deleting your entries…' : 'Requesting a reset…', async () => {
+          const res = await onStartOver(email.trim(), code, mfa);
+          if ('completesAt' in res) setWaitUntil(res.completesAt);
+          else setStep('password');
+        }).finally(() => setMfa(''));
       case 'password':
         if (!rules.allMet || password !== confirm) return;
         return void run('Checking known data breaches…', async () => {
@@ -103,6 +125,24 @@ export function ForgotPassword({
     void run('Requesting a recovery without your authenticator…', async () => {
       setWaitUntil(await onRequestWait());
     });
+
+  if (waitUntil && startingOver) {
+    return (
+      <Card title="Reset requested" subtitle="Without your authenticator, starting over waits 72 hours for your safety.">
+        <p role="status">
+          On {resetTime(waitUntil)} every entry is deleted for good and we email you. Then come back here, enter a new email code,
+          choose a new master password and set up your new authenticator and recovery key.
+        </p>
+        <p>
+          If you did not ask for this, cancel it with the link in the email we just sent, or from any device where you are logged
+          in.
+        </p>
+        <div className="actions end">
+          <button className="primary" onClick={onBack} autoFocus>Back to log in</button>
+        </div>
+      </Card>
+    );
+  }
 
   if (waitUntil) {
     return (
@@ -140,9 +180,12 @@ export function ForgotPassword({
   );
 
   return (
-    <Card title="Forgot master password" subtitle={SUBTITLES[step]}>
+    <Card
+      title={startingOver ? 'Start over' : 'Forgot master password'}
+      subtitle={startingOver && step === 'password' ? 'Choose a new master password for your fresh vault.' : SUBTITLES[step]}
+    >
       <ol className="steps muted small" aria-label="Steps">
-        {(['email', 'key', 'mfa', 'password'] as const).map((s, i) => (
+        {(startingOver ? (['email', 'startOver', 'password'] as const) : (['email', 'key', 'mfa', 'password'] as const)).map((s, i) => (
           <li key={s} aria-current={s === step ? 'step' : undefined}>{i + 1}. {STEP_NAMES[s]}</li>
         ))}
       </ol>
@@ -172,6 +215,54 @@ export function ForgotPassword({
             <p className="switch">
               {resent ? 'A new code is on its way.' : <button type="button" className="link" onClick={resend} disabled={!!busy}>Send a new code</button>}
             </p>
+            {onStartOver && (
+              <p className="switch">
+                <button
+                  type="button"
+                  className="link"
+                  disabled={!!busy}
+                  onClick={() => {
+                    setError('');
+                    setStartingOver(true);
+                    setStep('startOver');
+                  }}
+                >
+                  I don't have my recovery key
+                </button>
+              </p>
+            )}
+          </>
+        )}
+        {step === 'startOver' && (
+          <>
+            <section className="warning" aria-label="Permanent deletion warning">
+              <p>
+                <strong>Starting over deletes every saved password and note in this account for good.</strong> Without your master
+                password or recovery key nobody, not even TLPass, can open them, so they cannot be recovered.
+              </p>
+              <p>Your account and email stay. You then set a new master password, authenticator and recovery key.</p>
+            </section>
+            <label className="check">
+              <input type="checkbox" checked={understood} onChange={(e) => setUnderstood(e.target.checked)} />
+              I understand every entry will be deleted for good and cannot be recovered
+            </label>
+            {digits(code, setCode, 'Code from the email', 'email-code')}
+            <Field label="Code from your authenticator app (optional)">
+              <input
+                value={mfa}
+                name="mfa-code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                onChange={(e) => setMfa(e.target.value.replace(/\D/g, ''))}
+              />
+            </Field>
+            <p className="muted small">
+              With the code the entries are deleted now. If you lost your authenticator too, leave it empty: the reset then waits 72
+              hours and can be cancelled from the email we send.
+            </p>
+            <ErrorText>{error}</ErrorText>
+            {button('Delete everything and start over', !understood)}
           </>
         )}
         {step === 'mfa' && (
@@ -214,6 +305,7 @@ const STEP_NAMES: Record<ForgotStep, string> = {
   email: 'Email',
   key: 'Recovery key',
   mfa: 'Authenticator',
+  startOver: 'Start over',
   password: 'New password',
 };
 
@@ -221,5 +313,6 @@ const SUBTITLES: Record<ForgotStep, string> = {
   email: 'Get back in with your recovery key. Your entries stay as they are.',
   key: 'Prove the email is yours and enter your recovery key.',
   mfa: 'Enter a code from your authenticator app.',
+  startOver: 'Without your recovery key, the only way back in is a fresh, empty vault.',
   password: 'Choose a new master password.',
 };

@@ -16,7 +16,7 @@ import {
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys, newRecoveryKey, recoveredMasterSlot, recoveryKeys, recoveryVerifier } from './lib/keys';
-import { ForgotPassword } from './screens/ForgotPassword';
+import { ForgotPassword, type StartOverResult } from './screens/ForgotPassword';
 import { LostMfa, ResetBanner, ResetCancel, resetTime } from './screens/LostMfa';
 import { DeleteAccount, Goodbye } from './screens/DeleteAccount';
 import { decryptAll } from './vault/load';
@@ -414,8 +414,10 @@ export function App() {
   const forgot = useRef<{
     email: string;
     token: string;
-    slotKey: CryptoKey;
+    slotKey?: CryptoKey;
     slot?: { kdf: KdfSettings; recovery: string };
+    /** TLP-042: the token only sets the new master password of an emptied account. */
+    startOver?: boolean;
   } | null>(null);
 
   const forgotStart = async (mail: string) => {
@@ -487,9 +489,62 @@ export function App() {
     f.slot = { kdf: res.kdf, recovery: res.slots.recovery };
   };
 
+  /**
+   * TLP-042 (TPASS-234): the recovery key is lost too. With the authenticator code every entry
+   * is deleted now; without it the reset waits 72 hours. After the wait the email code alone
+   * goes on to the new master password.
+   */
+  const forgotStartOver = async (mail: string, code: string, mfaCode: string): Promise<StartOverResult> => {
+    let res: Awaited<ReturnType<typeof api.recoveryStartOver>>;
+    try {
+      res = await api.recoveryStartOver({ email: mail, code, ...(mfaCode ? { mfaCode } : {}) });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === 'invalid_code') throw new Error('That code is not right. Check the email and try again.');
+        if (err.code === 'code_expired') throw new Error('That code has expired. Go back to log in and start again.');
+        if (err.code === 'code_locked') throw new Error('Too many wrong codes. Go back to log in and start again.');
+        if (err.code === 'invalid_mfa_code') throw new Error('That authenticator code did not work. Wait for the next one and try again.');
+        if (err.code === 'mfa_locked') throw new Error('Too many wrong authenticator codes. Leave the code empty to reset with a 72-hour wait.');
+        if (err.code === 'no_mfa_device') throw new Error('This account has no authenticator set up. Leave the code empty to reset with a 72-hour wait.');
+        if (err.code === 'reset_pending') {
+          const at = (err.body as { completesAt?: string } | undefined)?.completesAt;
+          throw new Error(at ? `A reset is already waiting. It completes on ${resetTime(at)}.` : 'A reset is already waiting.');
+        }
+      }
+      throw new Error('Something went wrong. Try again.');
+    }
+    if (res.recoveryToken) {
+      forgot.current = { email: mail, token: res.recoveryToken, startOver: true };
+      return { done: true };
+    }
+    return { completesAt: res.completesAt ?? '' };
+  };
+
+  /** TLP-042: the new master password of an emptied account; the usual login then sets up a fresh vault. */
+  const startOverComplete = async (f: { email: string; token: string }, password: string) => {
+    const { kdf } = await api.prelogin(f.email);
+    const keys = await deriveKeys(password, f.email, kdf);
+    try {
+      await api.recoveryComplete({ recoveryToken: f.token, authHash: keys.authHash });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'invalid_token') {
+        throw new Error('This reset has expired. Start again from the first step.');
+      }
+      throw new Error('Something went wrong. Try again.');
+    }
+    forgot.current = null;
+    await auth.passwordChanged(f.email, keys.authHash);
+    try {
+      await login(f.email, password);
+    } catch {
+      setScreen({ name: 'login', error: 'Your master password was set. Log in with it to set up your fresh vault.' });
+    }
+  };
+
   const forgotComplete = async (password: string) => {
     const f = forgot.current;
-    if (!f?.slot) throw new Error('Start again from the first step.');
+    if (f?.startOver) return startOverComplete(f, password);
+    if (!f?.slot || !f.slotKey) throw new Error('Start again from the first step.');
     const keys = await deriveKeys(password, f.email, f.slot.kdf);
     let masterSlot: string;
     try {
@@ -1164,6 +1219,7 @@ export function App() {
           onVerify={forgotVerify}
           onMfa={forgotMfa}
           onRequestWait={forgotRequestWait}
+          onStartOver={forgotStartOver}
           onComplete={forgotComplete}
           onBack={() => {
             forgot.current = null;
