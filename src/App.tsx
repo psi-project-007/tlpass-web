@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
 import { ApiError, api, setUnauthorizedHandler, type Profile } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
-import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
+import { announceLock, announceLogout, announceUnlocked, endSignIn, onLogoutElsewhere, onUnlockedElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
@@ -380,6 +380,8 @@ export function App() {
     /** Resets not yet answered, oldest first; the first may be on its way. */
     resets: [] as string[],
     sending: null as Promise<void> | null,
+    /** Moves on with every right password, here or in another tab; older reports are dropped. */
+    generation: 0,
   });
   /** Sends the resets in order, one at a time; callers share the run that is on its way. */
   const sendResets = useCallback((): Promise<void> => {
@@ -397,6 +399,18 @@ export function App() {
     })();
     return r.sending;
   }, []);
+  // A right password in another tab ends the row too: failures this tab had not reported yet
+  // came before it and must not count against the new allowance. Its own reset clears the
+  // server count; this tab only drops what it still holds.
+  useEffect(
+    () =>
+      onUnlockedElsewhere(() => {
+        const r = unlockReports.current;
+        r.generation += 1;
+        Object.assign(r, { server: 0, pending: [] });
+      }),
+    [],
+  );
   const wrongUnlock = async (): Promise<UnlockResult> => {
     const r = unlockReports.current;
     r.pending.push(crypto.randomUUID());
@@ -405,9 +419,13 @@ export function App() {
       if (r.sending) await r.sending.catch(() => undefined);
       if (r.resets.length > 0) await sendResets();
       while (r.pending.length > 0 && !ended) {
-        const reported = await api.reportUnlockFailed(r.pending[0]);
-        r.pending.shift();
+        const generation = r.generation;
+        const id = r.pending[0];
+        const reported = await api.reportUnlockFailed(id);
         ended = reported.ended;
+        // A right password elsewhere while this was on its way has already dropped the rest.
+        if (r.generation !== generation) continue;
+        if (r.pending[0] === id) r.pending.shift();
         r.server = ended ? MAX_WRONG_UNLOCKS : MAX_WRONG_UNLOCKS - reported.attemptsLeft;
       }
     } catch (err) {
@@ -440,8 +458,10 @@ export function App() {
     // same id, before the next failure.
     const r = unlockReports.current;
     r.resets = [...(r.sending ? r.resets.slice(0, 1) : []), crypto.randomUUID()];
+    r.generation += 1;
     Object.assign(r, { server: 0, pending: [] });
     void sendResets().catch(() => undefined);
+    announceUnlocked();
     // Settings changed on another device apply from this unlock on (TLP-015). The unlock itself
     // used the profile in memory; a failed refresh keeps the settings this tab already has.
     void api.getProfile().then(applyProfile, () => undefined);

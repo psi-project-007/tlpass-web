@@ -29,8 +29,9 @@ test('five wrong unlocks log out completely, and a reload between them does not 
   await wrongUnlock(page, 2, 'Wrong master password. 3 attempts left.');
 
   // AC2: a reload keeps the count. On dev the page signs in again from the refresh token and
-  // shows /unlock. The offline fake login keeps no token, so there it logs in again, which is
-  // a new page too.
+  // shows /unlock. The offline fake login keeps no token, so there it logs in again: a new
+  // sign-in, but the server keeps the count per account (only a right password on the unlock
+  // screen resets it), so it carries over the same way.
   await page.reload();
   const loginHeading = page.getByRole('heading', { name: 'Log in' });
   await expect(lockedHeading(page).or(loginHeading)).toBeVisible({ timeout: 30_000 });
