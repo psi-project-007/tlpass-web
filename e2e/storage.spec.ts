@@ -150,7 +150,8 @@ test('browser storage holds no vault data after adding and viewing entries, and 
   const report = await storageReport(page, seeded);
   // The offline build keeps no Cognito token; its fake accounts are allowed in localStorage.
   expectAllowedStorage(report, { signedIn: !offline });
-  if (!offline) expect(report.localStorageKeys, 'localStorage keys').toBe(0);
+  // On dev only this browser's device id (TLP-010) may be in localStorage.
+  if (!offline) expect(report.localStorageKeys, 'localStorage keys').toBeLessThanOrEqual(1);
 
   // Close the page and open the portal again in the same browser.
   await page.close();
