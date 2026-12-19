@@ -451,8 +451,11 @@ export function App() {
           // Not counted: the server has applied a reset this page did not know of (another
           // device's, or one from before this page loaded). This failure came after it, so it
           // is sent again naming that reset.
+          // The server's count is that reset's, so failures this page counted before it no
+          // longer apply, even if the retry below gets no answer.
           if (++adopted > 3) throw new Error('wrong-unlock reset kept changing');
           r.since = reported.reset ?? '';
+          r.server = MAX_WRONG_UNLOCKS - reported.attemptsLeft;
           continue;
         }
         if (r.pending[0] === id) r.pending.shift();
