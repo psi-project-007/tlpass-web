@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { isBreached } from '../auth/breachCheck';
 import { checkRules } from '../auth/passwordRules';
 import { Card, ErrorText, Field, PasswordInput, RuleList, Spinner, StrengthMeter } from '../components/ui';
@@ -8,6 +8,9 @@ import { resetTime } from './LostMfa';
 const ALL_WORDS = Array.from({ length: 12 }, (_, i) => i);
 
 export type ForgotStep = 'email' | 'key' | 'mfa' | 'password';
+
+/** The API sends one recovery code a minute per account. */
+const RESEND_GAP_MS = 60_000;
 
 /**
  * /recover (TLP-038, TPASS-224): 'Forgot master password'. Four steps, each shown only after
@@ -42,7 +45,18 @@ export function ForgotPassword({
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [resent, setResent] = useState(false);
+  /** When the last new code was asked; the server sends at most one a minute. */
+  const [resentAt, setResentAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const resendWait = resentAt === null ? 0 : Math.max(0, Math.ceil((resentAt + RESEND_GAP_MS - now) / 1000));
+  useEffect(() => {
+    if (resentAt === null) return;
+    const id = setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= resentAt + RESEND_GAP_MS) clearInterval(id);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [resentAt]);
   const [waitUntil, setWaitUntil] = useState('');
 
   /** Runs one step; the error message stays on the same step. */
@@ -95,7 +109,8 @@ export function ForgotPassword({
   const resend = () =>
     void run('Sending a new code…', async () => {
       await onStart(email.trim());
-      setResent(true);
+      setResentAt(Date.now());
+      setNow(Date.now());
     });
 
   const requestWait = () =>
@@ -170,7 +185,11 @@ export function ForgotPassword({
             <ErrorText>{error}</ErrorText>
             {button('Check recovery key')}
             <p className="switch">
-              {resent ? 'A new code is on its way.' : <button type="button" className="link" onClick={resend} disabled={!!busy}>Send a new code</button>}
+              {resentAt !== null && 'A new code is on its way. '}
+              {/* Stays available: a lost, expired or locked code needs another (TLP-038). */}
+              <button type="button" className="link" onClick={resend} disabled={!!busy || resendWait > 0}>
+                {resendWait > 0 ? `Send another code in ${resendWait} s` : resentAt !== null ? 'Send another code' : 'Send a new code'}
+              </button>
             </p>
           </>
         )}
