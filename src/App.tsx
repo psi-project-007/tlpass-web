@@ -25,6 +25,7 @@ import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSet
 import { RecoveryKeyConfirm, RecoveryKeyShow, type RecoveryReason } from './screens/RecoveryScreens';
 import { RecoveryReauth } from './screens/RecoveryReauth';
 import { MasterPasswordChange } from './screens/MasterPasswordChange';
+import { VaultLayout } from './vault/Layout';
 import { Unlock, type UnlockResult } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
@@ -700,14 +701,17 @@ export function App() {
     return r.sending;
   }, []);
   // A right password in another tab ends the row too: failures this tab had not reported yet
-  // came before it and must not count against the new allowance. Its own reset clears the
-  // server count; this tab only drops what it still holds.
+  // came before it and must not count against the new allowance. That tab's reset clears the
+  // server count, and this tab queues the same reset id, so its next failure cannot reach the
+  // server before that reset, even if the other tab's send is slow, fails or the tab closes.
+  // The server applies an id once, so the reset sent from both tabs counts once.
   useEffect(
     () =>
-      onUnlockedElsewhere(() => {
+      onUnlockedElsewhere((reset) => {
         const r = unlockReports.current;
         r.generation += 1;
         Object.assign(r, { server: 0, pending: [] });
+        if (reset && !r.resets.includes(reset)) r.resets = [...r.resets, reset];
       }),
     [],
   );
@@ -762,11 +766,12 @@ export function App() {
     // one, which clears the same count; a reset that does not arrive is sent again, with the
     // same id, before the next failure.
     const r = unlockReports.current;
-    r.resets = [...(r.sending ? r.resets.slice(0, 1) : []), crypto.randomUUID()];
+    const reset = crypto.randomUUID();
+    r.resets = [...(r.sending ? r.resets.slice(0, 1) : []), reset];
     r.generation += 1;
     Object.assign(r, { server: 0, pending: [] });
     void sendResets().catch(() => undefined);
-    announceUnlocked();
+    announceUnlocked(reset);
     // A recovery key that was never confirmed needs a fresh sign-in to be replaced (TLP-040):
     // the vault stays closed until then.
     if (vaultStore.profile?.recoveryKeyRequired) {
@@ -1300,21 +1305,25 @@ export function App() {
           {idleWarning}
         </>
       );
-    case 'masterPassword':
+    case 'masterPassword': {
+      // A step-up already started has ended the sign-in the vault was opened with, so leaving
+      // the form then (Cancel, or Lock and its shortcut) logs out to a fresh login instead.
+      const halfSteppedUp = () => {
+        if (stepUp.current === null) return false;
+        void logout(true, '/login?reason=reauth');
+        return true;
+      };
       return (
-        <>
+        <VaultLayout email={email} onLock={() => halfSteppedUp() || lock()} onLogout={() => void logout()}>
           <MasterPasswordChange
             onSubmit={changeMasterPassword}
             onDone={() => setScreen({ name: 'settings' })}
-            onCancel={() => {
-              // A step-up already started has ended the sign-in the vault was opened with.
-              if (stepUp.current !== null) void logout(true, '/login?reason=reauth');
-              else setScreen({ name: 'settings' });
-            }}
+            onCancel={() => halfSteppedUp() || setScreen({ name: 'settings' })}
           />
           {idleWarning}
-        </>
+        </VaultLayout>
       );
+    }
     case 'deleteAccount':
       return (
         <>
