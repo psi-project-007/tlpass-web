@@ -19,6 +19,7 @@ import { decryptAll } from './vault/load';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { MasterPasswordChange } from './screens/MasterPasswordChange';
+import { VaultLayout } from './vault/Layout';
 import { Unlock, type UnlockResult } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
@@ -898,21 +899,25 @@ export function App() {
           {idleWarning}
         </>
       );
-    case 'masterPassword':
+    case 'masterPassword': {
+      // A step-up already started has ended the sign-in the vault was opened with, so leaving
+      // the form then (Cancel, or Lock and its shortcut) logs out to a fresh login instead.
+      const halfSteppedUp = () => {
+        if (stepUp.current === null) return false;
+        void logout(true, '/login?reason=reauth');
+        return true;
+      };
       return (
-        <>
+        <VaultLayout email={email} onLock={() => halfSteppedUp() || lock()} onLogout={() => void logout()}>
           <MasterPasswordChange
             onSubmit={changeMasterPassword}
             onDone={() => setScreen({ name: 'settings' })}
-            onCancel={() => {
-              // A step-up already started has ended the sign-in the vault was opened with.
-              if (stepUp.current !== null) void logout(true, '/login?reason=reauth');
-              else setScreen({ name: 'settings' });
-            }}
+            onCancel={() => halfSteppedUp() || setScreen({ name: 'settings' })}
           />
           {idleWarning}
-        </>
+        </VaultLayout>
       );
+    }
     case 'sessions':
       return (
         <>

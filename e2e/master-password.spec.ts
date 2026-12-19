@@ -185,3 +185,25 @@ test('another tab on the account steps aside during the change, and a lost answe
   await expect(second.locator('input[name=master]')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('input[name=master]')).toHaveCount(0);
 });
+
+test('the change screen can be locked: the shortcut locks, and after a started step-up Lock logs out to a fresh login', async ({ page }) => {
+  test.setTimeout(120_000);
+  await stubBreachCheck(page);
+  const { key } = await signUpToVault(page, freshEmail('master-lock'));
+
+  await openChangeScreen(page);
+  await page.getByRole('textbox', { name: /^Current master password/ }).fill(master);
+  await page.keyboard.press('Control+Shift+L');
+  await expect(page.locator('input[name=master]')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: /^Current master password/ })).toHaveCount(0);
+  await page.locator('input[name=master]').fill(master);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+
+  // A wrong code: the step-up has ended the old sign-in and waits for a right code.
+  await openChangeScreen(page);
+  await fillChange(page, master, NEW_MASTER, NEW_MASTER, wrongCode(key));
+  await submit(page).click();
+  await expect(page.getByText('That code did not work. Wait for the next one and try again.')).toBeVisible();
+  await page.getByRole('button', { name: 'Lock' }).click();
+  await expect(page).toHaveURL(/\/login\?reason=reauth$/);
+});

@@ -6,8 +6,6 @@
 
 export const CHANNEL = 'tlpass';
 /**
- * Messages on the tlpass channel: logout (TLP-006), lock (TLP-014), activity (TLP-015), and
-/**
  * Messages on the tlpass channel: logout (TLP-006), lock (TLP-014), activity (TLP-015),
  * unlocked (TLP-018: a right master password in one tab ends the row of wrong ones in all), and
  * handover / handover-done (TLP-007): one tab is replacing the sign-in every tab shares.
