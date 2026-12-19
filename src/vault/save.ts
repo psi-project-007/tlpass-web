@@ -1,13 +1,15 @@
 import { ApiError, type StoredItem } from '../lib/api';
-import { decryptItem, nowStamp, toRecord, type Entry } from '../lib/entries';
+import { decryptItem, nowStamp, toRecord, type Entry, type EntryData } from '../lib/entries';
+import { applyEdit, prunedEntry } from './entry';
+import { merge, resolve, type Conflict, type MergeField, type Side } from './merge';
 
 /**
- * A save met a newer version from another device (TLP-028 without the merge screen, DEC-024):
- * the latest copies are loaded and the user makes the change again on top of them.
+ * A save met a newer version that could not be merged (no latest copy came back, or the person
+ * closed the merge screen): the latest copies are loaded and nothing from this edit is saved.
  */
 export class ConflictError extends Error {
-  constructor() {
-    super('This entry was changed on another device. The latest version is loaded; make your change again.');
+  constructor(message = 'This entry was changed on another device. The latest version is loaded; make your change again.') {
+    super(message);
     this.name = 'ConflictError';
   }
 }
@@ -72,9 +74,75 @@ export function editBase(base: Entry, latest: Entry | undefined): { version: num
     : { version: base.version, lastUsedAt: base.lastUsedAt };
 }
 
+
+/** Asks the person to pick a value for each conflicting field; null when they cancel. */
+export type ChooseFn = (conflicts: Conflict[]) => Promise<Partial<Record<MergeField, Side>> | null>;
+
+/** Rounds of merging before giving up, when another device keeps saving the same entry. */
+export const MAX_MERGE_ROUNDS = 5;
+
+const latestOf = (err: unknown): StoredItem | undefined =>
+  err instanceof ApiError && err.status === 409 ? (err.body as { item?: StoredItem } | undefined)?.item : undefined;
+
 /**
- * The lastChangedAt an edit is saved with (TLP-028): kept when the password is the same,
- * undefined (now) when the password changed.
+ * Saves an edit (TLP-028). The edit is saved with the version it started from. When another
+ * device saved first (409 with the stored copy), the three copies are merged field by field:
+ * one-sided changes are kept without asking, and fields changed on both sides go to `choose`.
+ * The result is saved on the other copy's version; a further conflict merges again, with the
+ * copy just resolved against as the new starting point. lastChangedAt follows the password that
+ * is saved: the stored copy's date when its password wins, the start's when unchanged, now otherwise.
  */
-export const editedChangedAt = (entry: Entry, password: string): string | undefined =>
-  password === entry.password ? entry.lastChangedAt : undefined;
+export async function saveEdit(
+  deps: SaveDeps & { choose: ChooseFn; now?: () => Date },
+  base: Entry,
+  edited: EntryData,
+  version: number = base.version,
+): Promise<Entry> {
+  const clock = deps.now ?? (() => new Date());
+  const stamp = () => clock().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  let start: Entry = base;
+  let data = applyEdit(base, edited, stamp(), clock());
+  let changedAt = data.password === base.password ? base.lastChangedAt : stamp();
+  for (let round = 0; ; round++) {
+    const record = await toRecord(deps.vaultKey, deps.userId, base.id, data, changedAt);
+    try {
+      return await decryptItem(deps.vaultKey, deps.userId, await deps.updateItem({ ...record, version }));
+    } catch (err) {
+      const latest = latestOf(err);
+      if (!latest || round + 1 >= MAX_MERGE_ROUNDS) throw latest ? new ConflictError() : err;
+      const theirs = await decryptItem(deps.vaultKey, deps.userId, latest);
+      const { merged, conflicts } = merge(start, data, theirs, clock());
+      let next = merged;
+      if (conflicts.length) {
+        const picks = await deps.choose(conflicts);
+        if (!picks) throw new ConflictError("Not saved. The entry shows the other device's version.");
+        next = resolve(merged, conflicts, picks, stamp(), clock());
+      }
+      changedAt =
+        next.password === theirs.password ? theirs.lastChangedAt : next.password === data.password ? changedAt : stamp();
+      start = theirs;
+      data = next;
+      version = theirs.version;
+    }
+  }
+}
+
+/**
+ * Saves back every entry whose history has items past the 30-day rule (TPASS-205), each with the
+ * version it was read at and its own lastChangedAt. Runs in the background after the vault
+ * loads; an entry that fails (another device saved first, no connection) is left for next time.
+ */
+export async function savePrunedHistory(deps: SaveDeps, entries: Entry[], now: Date = new Date()): Promise<Entry[]> {
+  const saved: Entry[] = [];
+  for (const entry of entries) {
+    const pruned = prunedEntry(entry, now);
+    if (!pruned) continue;
+    try {
+      const record = await toRecord(deps.vaultKey, deps.userId, entry.id, pruned, entry.lastChangedAt);
+      saved.push(await decryptItem(deps.vaultKey, deps.userId, await deps.updateItem({ ...record, version: entry.version })));
+    } catch {
+      // Left as it is; the next unlock or save prunes it again.
+    }
+  }
+  return saved;
+}

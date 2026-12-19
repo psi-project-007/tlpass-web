@@ -177,6 +177,33 @@ describe('copy buttons', () => {
 });
 
 describe('edit conflicts', () => {
+  it('opens the merge screen over the form and passes the picks back to the save', async () => {
+    const acts = actions();
+    let picks: unknown;
+    acts.update = vi.fn(async (_entry, _data, choose) => {
+      picks = await choose([{ field: 'notes', mine: 'note mine', theirs: 'note theirs' }]);
+    });
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Edit entry' })).getByRole('button', { name: 'Save' }));
+    const merge = await screen.findByRole('dialog', { name: 'Merge changes' });
+    fireEvent.click(within(merge).getAllByRole('radio')[1]);
+    fireEvent.click(within(merge).getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit entry' })).toBeNull());
+    expect(picks).toEqual({ notes: 'theirs' });
+    expect(screen.queryByRole('dialog', { name: 'Merge changes' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toMatch(/Changes saved/);
+  });
+
+  it('shows the password history in the entry view', () => {
+    const withHistory = [entry('Fake Mail', { password: 'Fake-Now', history: [{ password: 'Fake-Before', replacedAt: '2026-12-17T00:00:00Z' }] })];
+    render(<Vault email="demo@example.test" entries={withHistory} actions={actions()} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    expect(screen.getByTestId('password-history')).toBeInTheDocument();
+    expect(screen.getByTestId('entry-detail')).not.toHaveTextContent('Fake-Before');
+  });
+
   it('closes the form and says to make the change again when another device saved first', async () => {
     const acts = actions();
     const { ConflictError } = await import('../vault/save');
