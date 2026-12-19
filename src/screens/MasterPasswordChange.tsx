@@ -71,8 +71,14 @@ export function MasterPasswordChange({
       <Card title="Master password changed" subtitle="Use your new master password from now on.">
         <p role="status">
           Your entries open with the new password.
-          {done.includes('sessions') ? '' : ' Every other device was logged out.'}
+          {done.includes('sessions') || done.includes('unconfirmed') ? '' : ' Every other device was logged out.'}
         </p>
+        {done.includes('unconfirmed') && (
+          <ErrorText>
+            The answer to the change was lost, so we cannot confirm that other devices were logged out or that the email about it was
+            sent. Check active sessions in Settings and end any you do not recognise.
+          </ErrorText>
+        )}
         {done.includes('sessions') && <ErrorText>Some other devices could not be logged out. End them from Settings, under active sessions.</ErrorText>}
         {done.includes('email') && <ErrorText>We could not send the email about this change.</ErrorText>}
         <div className="actions end">
