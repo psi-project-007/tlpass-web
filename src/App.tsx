@@ -148,12 +148,14 @@ export function App() {
   const syncCursor = useRef('');
   /**
    * Ids deleted for good since this unlock (here or on another device): a save answer that
-   * arrives after the deletion must not add the entry again. A new vault key starts afresh.
+   * arrives after the deletion must not add the entry again. Kept per vault key in a WeakMap,
+   * so the set never holds the key itself: locking drops the key, and a new key starts afresh.
    */
-  const deleted = useRef<{ key: CryptoKey | null; ids: Set<string> }>({ key: null, ids: new Set() });
+  const deleted = useRef(new WeakMap<CryptoKey, Set<string>>());
   const deletedForGood = (key: CryptoKey) => {
-    if (deleted.current.key !== key) deleted.current = { key, ids: new Set() };
-    return deleted.current.ids;
+    let ids = deleted.current.get(key);
+    if (!ids) deleted.current.set(key, (ids = new Set()));
+    return ids;
   };
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
@@ -418,14 +420,15 @@ export function App() {
       }),
     emptyTrash: () =>
       conflictAware(async () => {
+        // Only the entries in Trash when the request went out are known deleted; one trashed
+        // on another device while the answer was on its way stays until a poll says otherwise.
+        const sent = new Set(vaultStore.getSnapshot().entries.filter((e) => e.deletedAt).map((e) => e.id));
         await api.emptyTrash();
-        const ids = deletedForGood(vaultStore.key!);
-        vaultStore.setEntries(vaultStore.key!, (all) =>
-          all.filter((e) => {
-            if (e.deletedAt) ids.add(e.id);
-            return !e.deletedAt;
-          }),
-        );
+        const key = vaultStore.key;
+        if (!key) return;
+        const ids = deletedForGood(key);
+        for (const id of sent) ids.add(id);
+        vaultStore.setEntries(key, (all) => all.filter((e) => !sent.has(e.id)));
       }),
     // Refresh: a failure is reported on screen; one that means the sign-in has ended logs out.
     reload: async () => {
