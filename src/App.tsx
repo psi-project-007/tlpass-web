@@ -857,7 +857,8 @@ export function App() {
       // In the background and silent: a failure only means 'last used' is not updated.
       const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id) ?? entry;
       const touch = touchLastUsed({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, latest)
-        .then((saved) => vaultStore.setEntries(key, (all) => all.map((e) => (e.id === saved.id ? saved : e))))
+        // A poll may have merged a newer version meanwhile: keep it.
+        .then((saved) => vaultStore.setEntries(key, (all) => replaceIfNewer(all, saved)))
         .catch(() => undefined)
         .finally(() => pendingTouch.current.delete(entry.id));
       pendingTouch.current.set(entry.id, touch);
@@ -919,7 +920,10 @@ export function App() {
   }, [loadEntries, logout]);
   // No polls on the master password form: its step-up ends this sign-in for a moment, and a
   // poll then would get 401 and log out (TLP-007).
-  const polling = unlocked && screen.name !== 'masterPassword' && screen.name !== 'deleteAccount';
+  // The screens that replace the sign-in (a fresh sign-in may leave it signed out for a retry)
+  // do not poll; they still auto-lock.
+  const polling =
+    unlocked && screen.name !== 'masterPassword' && screen.name !== 'deleteAccount' && screen.name !== 'recoveryReauth';
   useEffect(() => (polling ? startPolling(syncNow) : undefined), [polling, syncNow]);
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
