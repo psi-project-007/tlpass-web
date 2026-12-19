@@ -96,4 +96,12 @@ describe('change master password form', () => {
     expect(screen.getByText('We could not send the email about this change.')).toBeInTheDocument();
     expect(screen.queryByText(/Every other device was logged out/)).not.toBeInTheDocument();
   });
+
+  it('does not claim other devices were logged out when the answer to the change was lost', async () => {
+    const f = renderForm(vi.fn(async (): Promise<string[] | null> => ['unconfirmed']));
+    await f.fill(CURRENT, NEXT, NEXT);
+    await f.user.click(f.button());
+    expect(await screen.findByText(/cannot confirm that other devices were logged out/)).toBeInTheDocument();
+    expect(screen.queryByText(/Every other device was logged out/)).not.toBeInTheDocument();
+  });
 });
