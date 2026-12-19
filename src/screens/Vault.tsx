@@ -9,6 +9,12 @@ import { useReveal } from '../vault/reveal';
 import { createCopier } from '../vault/copy';
 import { ConflictError } from '../vault/save';
 import { linkOf } from '../vault/links';
+import { daysLeft } from '../vault/load';
+
+const daysLeftText = (purgeAt?: string) => {
+  const n = daysLeft(purgeAt);
+  return n === 1 ? '1 day left' : `${n} days left`;
+};
 import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
 
 type View = Category | 'All' | 'Trash';
@@ -32,6 +38,29 @@ function initials(name: string) {
   return name.trim().slice(0, 2).toUpperCase() || '?';
 }
 
+/** A destructive action waiting for the user's yes (TLP-029): an in-page dialog, never window.confirm. */
+interface Confirm {
+  title: string;
+  body: string;
+  action: string;
+  run: () => void;
+}
+
+function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose: () => void }) {
+  return (
+    <div className="modal-backdrop" role="alertdialog" aria-modal="true" aria-label={confirm.title}>
+      <div className="modal small-modal">
+        <h2>{confirm.title}</h2>
+        <p>{confirm.body}</p>
+        <div className="actions end">
+          <button className="secondary" autoFocus onClick={onClose}>Cancel</button>
+          <button className="primary danger" onClick={() => { onClose(); confirm.run(); }}>{confirm.action}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 type CopyFn = (value: string, what: string, entry?: Entry) => void;
 
 /** One list row. Memoized: a row whose entry and selection did not change is not rendered again. */
@@ -48,7 +77,7 @@ const EntryRow = memo(function EntryRow({ entry: e, selected, onSelect, onCopy }
         <span className="row-text">
           <span className="row-title">{e.name}</span>
           <span className="row-sub">
-            {[e.username, linkOf(e).host, e.category].filter(Boolean).join(' · ')}
+            {e.deletedAt ? daysLeftText(e.purgeAt) : [e.username, linkOf(e).host, e.category].filter(Boolean).join(' · ')}
           </span>
         </span>
       </button>
@@ -76,6 +105,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   const [editing, setEditing] = useState<Entry | 'new' | null>(null);
   const [showGenerator, setShowGenerator] = useState(false);
   const [toast, setToast] = useState('');
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const copier = useRef(createCopier()).current;
 
@@ -199,7 +229,19 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           {view === 'Trash' && trashed.length > 0 && (
             <div className="list-head">
               <span className="muted small">Entries in Trash are deleted for good after 30 days.</span>
-              <button className="link danger" onClick={() => run(actions.emptyTrash, 'Trash emptied.')}>Empty Trash</button>
+              <button
+                className="link danger"
+                onClick={() =>
+                  setConfirm({
+                    title: 'Empty Trash?',
+                    body: `The ${trashed.length === 1 ? 'entry' : `${trashed.length} entries`} in Trash will be deleted for good. This cannot be undone.`,
+                    action: 'Empty Trash',
+                    run: () => run(actions.emptyTrash, 'Trash emptied.'),
+                  })
+                }
+              >
+                Empty Trash
+              </button>
             </div>
           )}
           {visible.length === 0 && (
@@ -271,18 +313,42 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
               )}
               <p className="muted small">
                 Password last changed {formatDate(selected.lastChangedAt)}
-                {selected.deletedAt && <> · Moved to Trash {formatDate(selected.deletedAt)}, deleted for good {formatDate(selected.purgeAt)}</>}
+                {selected.deletedAt && <> · Moved to Trash {formatDate(selected.deletedAt)}, deleted for good {formatDate(selected.purgeAt)} ({daysLeftText(selected.purgeAt)})</>}
               </p>
               <div className="actions">
                 {selected.deletedAt ? (
                   <>
                     <button className="primary" onClick={() => run(() => actions.restore(selected), 'Entry restored.')}>Restore</button>
-                    <button className="secondary danger" onClick={() => run(async () => { await actions.remove(selected); setSelectedId(null); }, 'Entry deleted for good.')}>Delete for good</button>
+                    <button
+                      className="secondary danger"
+                      onClick={() =>
+                        setConfirm({
+                          title: 'Delete for good?',
+                          body: `"${selected.name}" will be deleted for good. This cannot be undone.`,
+                          action: 'Delete for good',
+                          run: () => run(async () => { await actions.remove(selected); setSelectedId(null); }, 'Entry deleted for good.'),
+                        })
+                      }
+                    >
+                      Delete for good
+                    </button>
                   </>
                 ) : (
                   <>
                     <button className="primary" onClick={() => setEditing(selected)}>Edit</button>
-                    <button className="secondary danger" onClick={() => run(async () => { await actions.trash(selected); setSelectedId(null); }, 'Moved to Trash.')}>Move to Trash</button>
+                    <button
+                      className="secondary danger"
+                      onClick={() =>
+                        setConfirm({
+                          title: 'Move to Trash?',
+                          body: `"${selected.name}" moves to Trash. You can restore it for 30 days.`,
+                          action: 'Move to Trash',
+                          run: () => run(async () => { await actions.trash(selected); setSelectedId(null); }, 'Moved to Trash.'),
+                        })
+                      }
+                    >
+                      Move to Trash
+                    </button>
                   </>
                 )}
               </div>
@@ -323,6 +389,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
         />
       )}
 
+      {confirm && <ConfirmDialog confirm={confirm} onClose={() => setConfirm(null)} />}
       {toast && <div className="toast" role="status">{toast}</div>}
     </VaultLayout>
   );
