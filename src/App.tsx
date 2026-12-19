@@ -26,7 +26,7 @@ import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling } from './v
 import { SessionsScreen } from './vault/Sessions';
 import { newMasterSlot, openMasterSlot } from './vault/master';
 import { SettingsScreen } from './vault/Settings';
-import { WrongPasswordError, vaultStore } from './vault/store';
+import { PendingChangeError, WrongPasswordError, vaultStore } from './vault/store';
 
 type Screen =
   | { name: 'welcome' }
@@ -60,12 +60,16 @@ export const REAUTH_LOGOUT = 'Log in again to change your master password.';
 export const CHANGE_UNKNOWN_LOGOUT =
   'We could not confirm whether your master password changed. Log in with your new master password; if it is refused, use your old one.';
 
+/** Shown on /login when an unlock used the new password of a half-done change (TLP-007). */
+export const CHANGE_PENDING_LOGOUT = 'Your master password change is not finished yet. Log in with your new master password to finish it.';
+
 /** The login screen for a fresh page: with the wrong-unlock message after that logout. */
 function loginScreen(): Screen {
   const reason = new URLSearchParams(window.location.search).get('reason');
   if (reason === 'wrong-unlock') return { name: 'login', error: WRONG_UNLOCK_LOGOUT };
   if (reason === 'reauth') return { name: 'login', error: REAUTH_LOGOUT };
   if (reason === 'change-unknown') return { name: 'login', error: CHANGE_UNKNOWN_LOGOUT };
+  if (reason === 'change-pending') return { name: 'login', error: CHANGE_PENDING_LOGOUT };
   return { name: 'login' };
 }
 
@@ -528,6 +532,11 @@ export function App() {
       await vaultStore.unlock(password, email, () => api.getProfile());
     } catch (err) {
       if (err instanceof WrongPasswordError) return wrongUnlock();
+      if (err instanceof PendingChangeError) {
+        // Not a wrong password: a fresh login promotes the pending slot (afterSignIn).
+        await logout(true, '/login?reason=change-pending');
+        return true;
+      }
       throw err;
     }
     // TLP-018: a right password resets the count, in the background. Failures this page had not
@@ -720,7 +729,20 @@ export function App() {
       return false;
     }
     stepUp.current = null;
-    await api.startSession();
+    // The new sign-in needs its session record, or the next request is refused. Tried twice;
+    // without it the page logs out (which also releases the other tabs) instead of leaving
+    // the handover open.
+    const registered = await api
+      .startSession()
+      .catch(() => api.startSession())
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!registered) {
+      await logout(true, '/login?reason=reauth');
+      return false;
+    }
     replacingSignIn.current = false;
     announceHandover('handover-done');
     return true;
