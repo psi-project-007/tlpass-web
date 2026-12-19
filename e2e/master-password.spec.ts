@@ -163,6 +163,9 @@ test('another tab on the account steps aside during the change, and a lost answe
     if (route.request().method() !== 'PUT') return route.continue();
     await second.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await second.waitForTimeout(2_000);
+    // The step-up is done, but the second tab keeps waiting until the change's outcome is
+    // known, so it cannot load the master slot the change replaces.
+    await expect(second.getByText('Your sign-in is being renewed in another tab…')).toBeVisible();
     polled = true;
     await route.fetch();
     await route.abort('connectionreset');
@@ -206,4 +209,19 @@ test('the change screen can be locked: the shortcut locks, and after a started s
   await expect(page.getByText('That code did not work. Wait for the next one and try again.')).toBeVisible();
   await page.getByRole('button', { name: 'Lock' }).click();
   await expect(page).toHaveURL(/\/login\?reason=reauth$/);
+});
+
+test('auto-lock after a started step-up logs out to a fresh login', async ({ page }) => {
+  test.setTimeout(120_000);
+  // A fake clock that runs at normal speed until the test moves it on.
+  await page.clock.install();
+  await stubBreachCheck(page);
+  const { key } = await signUpToVault(page, freshEmail('master-idle'));
+  await openChangeScreen(page);
+  await fillChange(page, master, NEW_MASTER, NEW_MASTER, wrongCode(key));
+  await submit(page).click();
+  await expect(page.getByText('That code did not work. Wait for the next one and try again.')).toBeVisible();
+  // The vault's idle time runs out (15 minutes by default) with the step-up half done.
+  await page.clock.fastForward('16:00');
+  await expect(page).toHaveURL(/\/login\?reason=reauth$/, { timeout: 15_000 });
 });

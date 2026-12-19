@@ -294,6 +294,61 @@ describe('wrong unlock limit (TPASS-175)', () => {
     expect(sent[0]).toBe('reset-from-other-tab');
   });
 
+  it("does not count a failure that another tab's right password overtook on its way", async () => {
+    const user = await loginAndLock();
+    // A server that applies each reset id once, remembers the last, and does not count a
+    // failure that names an older reset (stale).
+    const server = { last: '', applied: new Set<string>(), counted: new Set<string>() };
+    m.reportUnlockSucceeded.mockImplementation(async (id: string) => {
+      if (server.applied.has(id)) return;
+      server.applied.add(id);
+      server.last = id;
+      server.counted.clear();
+    });
+    let arrive!: () => void;
+    let first = true;
+    m.reportUnlockFailed.mockImplementation(async (attempt: string, since?: string) => {
+      if (first) {
+        first = false;
+        await new Promise<void>((resolve) => (arrive = resolve));
+      }
+      if (since !== undefined && since !== server.last) {
+        return { attemptsLeft: 5 - server.counted.size, ended: false, stale: true, reset: server.last };
+      }
+      server.counted.add(attempt);
+      return { attemptsLeft: Math.max(0, 5 - server.counted.size), ended: server.counted.size >= 5 };
+    });
+    const wrong = unlockWith(user, 'Wrong-1');
+    await waitFor(() => expect(m.reportUnlockFailed).toHaveBeenCalledTimes(1));
+    // Another tab unlocks, and its reset reaches the server before this failure does.
+    const other = new BroadcastChannel('tlpass');
+    other.postMessage({ type: 'unlocked', reset: 'reset-from-other-tab' });
+    other.close();
+    await new Promise((r) => setTimeout(r, 50));
+    await m.reportUnlockSucceeded('reset-from-other-tab');
+    arrive();
+    await wrong;
+    for (let i = 2; i <= 5; i++) await unlockWith(user, `Wrong-${i}`);
+    expect(await screen.findByText('Wrong master password. 1 attempt left.')).toBeInTheDocument();
+    expect(server.counted.size).toBe(4);
+    expect(m.signOut).not.toHaveBeenCalled();
+  });
+
+  it('takes the reset the server names when it did not know of it, and counts the failure', async () => {
+    const user = await loginAndLock();
+    const sent: Array<string | undefined> = [];
+    m.reportUnlockFailed.mockImplementation(async (_attempt: string, since?: string) => {
+      sent.push(since);
+      if (since !== 'reset-from-another-device') {
+        return { attemptsLeft: 5, ended: false, stale: true, reset: 'reset-from-another-device' };
+      }
+      return { attemptsLeft: 4, ended: false };
+    });
+    await unlockWith(user, 'Wrong-1');
+    expect(await screen.findByText('Wrong master password. 4 attempts left.')).toBeInTheDocument();
+    expect(sent).toEqual(['', 'reset-from-another-device']);
+  });
+
   it('sends failures that did not reach the server with the next one, so they still count', async () => {
     const user = await loginAndLock();
     m.reportUnlockFailed.mockRejectedValue(new Error('offline'));
