@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { readTotpKey, totpCode } from './helpers';
+import { readTotpKey, totpCode, verifyEmail } from './helpers';
 
 // The whole demo path in one browser session: signup, MFA, recovery key, entries, lock, login.
 const email = `demo-${Date.now()}@example.test`;
@@ -14,8 +14,7 @@ async function signUp(page: Page): Promise<{ words: string[]; key: string }> {
   await page.locator('input[name=master]').fill(master);
   await page.locator('input[name=confirm]').fill(master);
   await page.getByRole('button', { name: 'Continue' }).click();
-  await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Continue' }).click();
+  await verifyEmail(page, email);
 
   await expect(page.getByRole('heading', { name: 'Set up two-step login' })).toBeVisible({ timeout: 30_000 });
   const key = await readTotpKey(page);
