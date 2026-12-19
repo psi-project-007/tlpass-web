@@ -1,22 +1,33 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
 import { ApiError, api, setUnauthorizedHandler, type Profile } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
-import { announceLock, announceLogout, announceUnlocked, endSignIn, onLogoutElsewhere, onUnlockedElsewhere } from './auth/session';
+import {
+  announceHandover,
+  announceLock,
+  announceLogout,
+  announceUnlocked,
+  endSignIn,
+  onHandoverElsewhere,
+  onLogoutElsewhere,
+  onUnlockedElsewhere,
+} from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
+import { MasterPasswordChange } from './screens/MasterPasswordChange';
+import { VaultLayout } from './vault/Layout';
 import { Unlock, type UnlockResult } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling } from './vault/sync';
 import { SessionsScreen } from './vault/Sessions';
+import { newMasterSlot, openMasterSlot } from './vault/master';
 import { SettingsScreen } from './vault/Settings';
-import { WrongPasswordError, vaultStore } from './vault/store';
+import { PendingChangeError, WrongPasswordError, vaultStore } from './vault/store';
 
 type Screen =
   | { name: 'welcome' }
@@ -31,7 +42,8 @@ type Screen =
   | { name: 'locked' }
   | { name: 'vault' }
   | { name: 'settings' }
-  | { name: 'sessions' };
+  | { name: 'sessions' }
+  | { name: 'masterPassword' };
 
 /**
  * The one login message (TLP-004): a wrong email, password or code, a throttled /prelogin or a
@@ -43,11 +55,23 @@ export const LOGIN_FAILED = 'Email, password or code is incorrect.';
 export const MAX_WRONG_UNLOCKS = 5;
 /** Shown on /login after that logout (the page loads /login?reason=wrong-unlock). */
 export const WRONG_UNLOCK_LOGOUT = 'Too many wrong master passwords. For your safety you were logged out. Log in again.';
+/** Shown on /login when the sign-in for a master password change could not finish (TLP-007). */
+export const REAUTH_LOGOUT = 'Log in again to change your master password.';
+/** Shown on /login when the answer to a master password change was lost (TLP-007). */
+export const CHANGE_UNKNOWN_LOGOUT =
+  'We could not confirm whether your master password changed. Log in with your new master password; if it is refused, use your old one.';
+
+/** Shown on /login when an unlock used the new password of a half-done change (TLP-007). */
+export const CHANGE_PENDING_LOGOUT = 'Your master password change is not finished yet. Log in with your new master password to finish it.';
 
 /** The login screen for a fresh page: with the wrong-unlock message after that logout. */
 function loginScreen(): Screen {
   const reason = new URLSearchParams(window.location.search).get('reason');
-  return reason === 'wrong-unlock' ? { name: 'login', error: WRONG_UNLOCK_LOGOUT } : { name: 'login' };
+  if (reason === 'wrong-unlock') return { name: 'login', error: WRONG_UNLOCK_LOGOUT };
+  if (reason === 'reauth') return { name: 'login', error: REAUTH_LOGOUT };
+  if (reason === 'change-unknown') return { name: 'login', error: CHANGE_UNKNOWN_LOGOUT };
+  if (reason === 'change-pending') return { name: 'login', error: CHANGE_PENDING_LOGOUT };
+  return { name: 'login' };
 }
 
 /** Messages for signup and MFA setup, where the user already knows the email and password. */
@@ -81,6 +105,7 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   vault: '/vault',
   settings: '/settings',
   sessions: '/settings/sessions',
+  masterPassword: '/settings/master-password',
 };
 
 /** Screens that need no state, so they open straight from their URL. */
@@ -205,8 +230,20 @@ export function App() {
       return;
     }
     applyProfile(profile);
-    vaultStore.open(await unwrapVaultKey(profile.slots.master, wk));
+    const opened = await openMasterSlot(profile.slots, wk);
+    vaultStore.open(opened.vaultKey);
     wrappingKey.current = null;
+    if (opened.pending) {
+      // A master password change stopped half-way after Cognito took the new password, which
+      // this login used: its slot becomes the master slot now (TLP-007, TPASS-145).
+      try {
+        applyProfile(await api.promoteMasterPassword());
+      } catch (err) {
+        // 409: the change that made the slot finished it first.
+        if (!(err instanceof ApiError && err.status === 409)) throw err;
+        applyProfile(await api.getProfile());
+      }
+    }
     await openVault();
   }, [openVault, applyProfile]);
 
@@ -354,13 +391,50 @@ export function App() {
 
   // TPASS-154: any 401 from a signed-in API call means this sign-in has ended (for example from
   // the sessions list on another device), so the portal logs out.
+  // While a tab replaces the shared sign-in (TLP-007), the old one's 401s are expected: a
+  // logout then would clear the stored tokens of the new sign-in.
+  const replacingSignIn = useRef(false);
+  const handedOver = useRef(false);
   useEffect(() => {
-    setUnauthorizedHandler(() => void logout());
+    setUnauthorizedHandler(() => {
+      if (!replacingSignIn.current && !handedOver.current) void logout();
+    });
     return () => setUnauthorizedHandler(() => undefined);
   }, [logout]);
 
   // Another tab logged out: this one ends its own sign-in too, without announcing it again.
-  useEffect(() => onLogoutElsewhere(() => void logout(false)), [logout]);
+  // Not while this tab is replacing the sign-in: a tab still on the old one logs out on its
+  // 401 if it missed the handover, and that must not end the new sign-in here.
+  useEffect(
+    () =>
+      onLogoutElsewhere(() => {
+        if (!replacingSignIn.current) void logout(false);
+      }),
+    [logout],
+  );
+
+  // Another tab is replacing the sign-in for a master password change (TLP-007): this one
+  // drops its keys and waits, then loads afresh on the new sign-in (the unlock screen). A
+  // failed step-up there logs out, which this tab hears as a logout.
+  useEffect(() => {
+    let fallback: ReturnType<typeof setTimeout> | undefined;
+    const stop = onHandoverElsewhere((phase) => {
+      if (!userId.current || replacingSignIn.current) return;
+      if (phase === 'handover') {
+        handedOver.current = true;
+        vaultStore.clear();
+        wrappingKey.current = null;
+        setScreenState({ name: 'busy', label: 'Your sign-in is being renewed in another tab…' });
+        fallback = setTimeout(() => window.location.reload(), 10 * 60_000);
+      } else if (handedOver.current) {
+        window.location.reload();
+      }
+    });
+    return () => {
+      stop();
+      clearTimeout(fallback);
+    };
+  }, []);
 
   // A page restored from the back-forward cache could still hold the vault: load it afresh.
   useEffect(() => {
@@ -480,6 +554,11 @@ export function App() {
       await vaultStore.unlock(password, email, () => api.getProfile());
     } catch (err) {
       if (err instanceof WrongPasswordError) return wrongUnlock();
+      if (err instanceof PendingChangeError) {
+        // Not a wrong password: a fresh login promotes the pending slot (afterSignIn).
+        await logout(true, '/login?reason=change-pending');
+        return true;
+      }
       throw err;
     }
     // TLP-018: a right password resets the count, in the background. Failures this page had not
@@ -596,7 +675,9 @@ export function App() {
     else navigate(PATHS[current.name], { replace: true });
   }, [location.pathname, navigate]);
 
-  const unlocked = screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions';
+  // The master password form keeps the vault open behind it, so it auto-locks like the vault.
+  const unlocked =
+    screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions' || screen.name === 'masterPassword';
 
   /**
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
@@ -627,9 +708,149 @@ export function App() {
     for (const id of gone) ids.add(id);
     vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
   }, [loadEntries, logout]);
-  useEffect(() => (unlocked ? startPolling(syncNow) : undefined), [unlocked, syncNow]);
+  // No polls on the master password form: its step-up ends this sign-in for a moment, and a
+  // poll then would get 401 and log out (TLP-007).
+  const polling = unlocked && screen.name !== 'masterPassword';
+  useEffect(() => (polling ? startPolling(syncNow) : undefined), [polling, syncNow]);
+  /**
+   * A fresh sign-in with MFA for the master password change (TLP-007): the server needs one
+   * from the last 5 minutes. This sign-in ends and a new one starts with the current password
+   * and the code; a wrong code can be retried with the same challenge. Leaving the form
+   * abandons a half-done step-up.
+   */
+  const stepUp = useRef<{ authHash: string; step: SignInStep } | null>(null);
+  useEffect(() => {
+    if (screen.name !== 'masterPassword') stepUp.current = null;
+  }, [screen.name]);
+  /**
+   * A step-up already started has ended the sign-in the vault was opened with, so leaving the
+   * form then logs out to a fresh login (which also releases the other tabs). True when it did.
+   */
+  const halfSteppedUp = () => {
+    if (stepUp.current === null) return false;
+    void logout(true, '/login?reason=reauth');
+    return true;
+  };
+  /** Every lock (the button, its shortcut, auto-lock) goes through this. */
+  const lockOrReauth = () => {
+    if (!halfSteppedUp()) lock();
+  };
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
-  const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
+  const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lockOrReauth);
+  /** Returns false when the sign-in could not go on and the page is logging out. */
+  const freshSignIn = async (authHash: string, code: string): Promise<boolean> => {
+    if (stepUp.current?.authHash !== authHash) {
+      replacingSignIn.current = true;
+      announceHandover('handover');
+      const token = await auth.idToken().catch(() => '');
+      if (token) await api.endSession(token).catch(() => undefined);
+      await auth.signOut();
+      try {
+        stepUp.current = { authHash, step: await auth.signIn(email, authHash) };
+      } catch {
+        stepUp.current = null;
+        await logout(true, '/login?reason=reauth');
+        return false;
+      }
+    }
+    if (stepUp.current.step.kind !== 'mfa') {
+      await logout(true, '/login?reason=reauth');
+      return false;
+    }
+    try {
+      await stepUp.current.step.submit(code);
+    } catch (err) {
+      if (err instanceof AuthError && err.code === 'code') throw new Error('That code did not work. Wait for the next one and try again.');
+      stepUp.current = null;
+      await logout(true, '/login?reason=reauth');
+      return false;
+    }
+    stepUp.current = null;
+    // The new sign-in needs its session record, or the next request is refused. Tried twice;
+    // without it the page logs out (which also releases the other tabs) instead of leaving
+    // the handover open.
+    const registered = await api
+      .startSession()
+      .catch(() => api.startSession())
+      .then(
+        () => true,
+        () => false,
+      );
+    if (!registered) {
+      await logout(true, '/login?reason=reauth');
+      return false;
+    }
+    // The other tabs keep waiting until the caller has finished with the new sign-in (the
+    // password change's outcome is known), so none loads the profile from before it.
+    replacingSignIn.current = false;
+    return true;
+  };
+
+  /**
+   * A new master password from Settings (TLP-007). The new password has passed the rules, the
+   * breach check and the confirmation in the form. The current password is checked here, so a
+   * typo changes nothing; then a fresh sign-in with the MFA code. The Vault Key is wrapped
+   * again under the new password in this browser (entries are not touched) and sent with both
+   * Auth Hashes. Every other sign-in ends; this one stays. Resolves to the steps the server
+   * could not finish after the change ("sessions", "email"; "unconfirmed" when the answer was
+   * lost and only the stored slot shows the change), or null when the page is logging out.
+   */
+  const changeMasterPassword = async (current: string, next: string, code: string): Promise<string[] | null> => {
+    const profile = vaultStore.profile;
+    if (!profile) throw new Error('Something went wrong. Try again.');
+    const old = await deriveKeys(current, email, profile.kdf);
+    try {
+      await openMasterSlot({ master: profile.slots.master }, old.wrappingKey);
+    } catch {
+      throw new Error('Your current master password is not right.');
+    }
+    if (!(await freshSignIn(old.authHash, code))) return null;
+    // Other tabs wait (handover) until the change's outcome is known here, then reload against
+    // the final profile, so none unlocks with a master slot the change replaces.
+    try {
+      return await changeOnNewSignIn(old, next, profile);
+    } finally {
+      announceHandover('handover-done');
+    }
+  };
+  const changeOnNewSignIn = async (
+    old: Awaited<ReturnType<typeof deriveKeys>>,
+    next: string,
+    profile: Profile,
+  ): Promise<string[] | null> => {
+    const fresh = await deriveKeys(next, email, profile.kdf);
+    const masterSlot = await newMasterSlot(profile.slots.master, old.wrappingKey, fresh.wrappingKey);
+    let changed: Profile & { incomplete?: string[] };
+    try {
+      changed = await api.changeMasterPassword({ kdf: profile.kdf, masterSlot, authHash: fresh.authHash, oldAuthHash: old.authHash });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'change_in_progress') {
+        throw new Error('Another master password change is running. Wait a minute and try again.');
+      }
+      if (err instanceof ApiError && err.status < 500) {
+        throw new Error('The change did not go through. Your current master password still works; try again.');
+      }
+      // No answer, a gateway error, or a failed change whose rollback failed too: Cognito may
+      // have the new password. The profile says which: the new slot as master (done), or as
+      // pending (Cognito has it, and a login with the new password finishes the change).
+      const now = await api.getProfile().catch(() => null);
+      if (now?.slots.master === masterSlot) {
+        // The slot proves the password change only: whether the other sign-ins ended and the
+        // email went out is unknown.
+        changed = { ...now, incomplete: ['unconfirmed'] };
+      } else if (now && now.slots.masterPending !== masterSlot) {
+        applyProfile(now);
+        throw new Error('The change did not go through. Your current master password still works; try again.');
+      } else {
+        await logout(true, '/login?reason=change-unknown');
+        return null;
+      }
+    }
+    await auth.passwordChanged(email, fresh.authHash);
+    const { incomplete = [], ...stored } = changed;
+    applyProfile(stored);
+    return incomplete;
+  };
 
   /** Saves through PUT /profile/settings, then uses the stored value in this tab at once. */
   const saveSettings = async (next: Profile['settings']) => {
@@ -645,7 +866,7 @@ export function App() {
         <h2>Still there?</h2>
         <p>Your vault locks in {warning} seconds because of inactivity.</p>
         <div className="actions end">
-          <button className="secondary" onClick={lock}>Lock now</button>
+          <button className="secondary" onClick={lockOrReauth}>Lock now</button>
           <button className="primary" onClick={stay}>Stay unlocked</button>
         </div>
       </div>
@@ -714,12 +935,27 @@ export function App() {
             onSave={saveSettings}
             onBack={() => setScreen({ name: 'vault' })}
             onSessions={() => setScreen({ name: 'sessions' })}
+            onChangeMasterPassword={() => setScreen({ name: 'masterPassword' })}
             onLock={lock}
             onLogout={() => void logout()}
           />
           {idleWarning}
         </>
       );
+    case 'masterPassword': {
+      // Leaving the form after a step-up started (Cancel, Lock, its shortcut or auto-lock) logs
+      // out to a fresh login instead (halfSteppedUp).
+      return (
+        <VaultLayout email={email} onLock={lockOrReauth} onLogout={() => void logout()}>
+          <MasterPasswordChange
+            onSubmit={changeMasterPassword}
+            onDone={() => setScreen({ name: 'settings' })}
+            onCancel={() => halfSteppedUp() || setScreen({ name: 'settings' })}
+          />
+          {idleWarning}
+        </VaultLayout>
+      );
+    }
     case 'sessions':
       return (
         <>

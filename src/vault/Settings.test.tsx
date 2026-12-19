@@ -13,6 +13,7 @@ function renderSettings(onSave = vi.fn().mockResolvedValue(undefined)) {
       email="a@example.com"
       settings={{ autoLockMinutes: 5, lockOnSleep: true }}
       onSave={onSave}
+      onChangeMasterPassword={vi.fn()}
       onBack={vi.fn()}
       onLock={vi.fn()}
       onLogout={vi.fn()}

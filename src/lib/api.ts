@@ -4,7 +4,11 @@ import { auth } from './auth';
 
 export interface Profile {
   kdf: KdfSettings;
-  slots: { master: string; recovery: string };
+  /**
+   * masterPending is shown only after a master password change that stopped half-way while
+   * Cognito already had the new password: a login whose password fails master tries it (TLP-007).
+   */
+  slots: { master: string; recovery: string; masterPending?: string };
   settings: { autoLockMinutes: number; lockOnSleep: boolean };
   recoveryConfirmed: boolean;
   /** Empty until the email code is verified (TLP-002); entry saves are refused until then. */
@@ -135,6 +139,15 @@ export const api = {
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>
     request<Profile>('POST', '/profile', body),
   confirmRecovery: () => request<void>('POST', '/profile/recovery-confirmed'),
+  /**
+   * TLP-007: a new master password. Needs a sign-in with MFA in the last 5 minutes, or 403
+   * reauth_required. The answer is the profile with the new master slot. Every other sign-in
+   * of the account ends.
+   */
+  changeMasterPassword: (body: { kdf: KdfSettings; masterSlot: string; authHash: string; oldAuthHash: string }) =>
+    request<Profile>('PUT', '/profile/master-password', body),
+  /** TLP-007: makes slots.masterPending the master slot after a login opened it. */
+  promoteMasterPassword: () => request<Profile>('POST', '/profile/master-password/promote'),
   /** Auto-lock period and lock-on-sleep (TLP-015, TLP-017); other devices read them at their next unlock. */
   updateSettings: (settings: Profile['settings']) => request<Profile['settings']>('PUT', '/profile/settings', settings),
 
