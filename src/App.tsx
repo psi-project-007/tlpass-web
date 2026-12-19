@@ -762,12 +762,13 @@ export function App() {
       throw err;
     }
     // TLP-018: a right password resets the count, in the background. Failures this page had not
-    // reported are dropped. A reset still waiting behind the one on its way is replaced by this
-    // one, which clears the same count; a reset that does not arrive is sent again, with the
-    // same id, before the next failure.
+    // reported are dropped. Resets already queued stay ahead of this one and are sent first: one
+    // may be another tab's, still on its way from that tab, and only once its id is applied can
+    // it no longer clear failures counted after this one. A reset that does not arrive is sent
+    // again, with the same id, before the next failure.
     const r = unlockReports.current;
     const reset = crypto.randomUUID();
-    r.resets = [...(r.sending ? r.resets.slice(0, 1) : []), reset];
+    r.resets = [...r.resets, reset];
     r.generation += 1;
     Object.assign(r, { server: 0, pending: [] });
     void sendResets().catch(() => undefined);
