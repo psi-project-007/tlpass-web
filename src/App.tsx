@@ -17,7 +17,7 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys, newRecoveryKey, recoveredMasterSlot, recoveryKeys, recoveryVerifier } from './lib/keys';
 import { ForgotPassword, type StartOverResult } from './screens/ForgotPassword';
-import { LostMfa, ResetBanner, ResetCancel, resetTime } from './screens/LostMfa';
+import { LostMfa, ResetBanner, ResetCancel, ResetCancelError, resetTime } from './screens/LostMfa';
 import { DeleteAccount, Goodbye } from './screens/DeleteAccount';
 import { decryptAll } from './vault/load';
 import { ConflictError, editBase, editedChangedAt, touchDebouncer, touchLastUsed } from './vault/save';
@@ -71,7 +71,9 @@ export const MAX_WRONG_UNLOCKS = 5;
 export const WRONG_UNLOCK_LOGOUT = 'Too many wrong master passwords. For your safety you were logged out. Log in again.';
 /** Shown on /login when the sign-in for a master password change could not finish (TLP-007). */
 /** TLP-008: the same answer for a wrong email, password or recovery key. */
-export const RESET_REFUSED = 'Email, master password or recovery key is not right.';
+export /** 409 reset_completing: the wait is over and the reset's steps are running (TLP-039). */
+const RESET_COMPLETING = 'The wait is over and the reset is running now, so it can no longer be cancelled.';
+const RESET_REFUSED = 'Email, master password or recovery key is not right.';
 /** TLP-008: after 5 wrong recovery keys in a row. */
 /** TLP-038: a wrong recovery key on 'forgot master password'. */
 export const WRONG_RECOVERY_KEY = 'That recovery key is not right.';
@@ -247,11 +249,24 @@ export function App() {
     setScreen({ name: 'vault' });
   }, [loadEntries]);
 
+  /**
+   * A completed recovery ended every sign-in in this browser; the other tabs wait (handover)
+   * until the login that follows has its session, or until it cannot go on.
+   */
+  const recoveryHandover = useRef(false);
+  const releaseRecoveryHandover = useCallback(() => {
+    if (!recoveryHandover.current) return;
+    recoveryHandover.current = false;
+    replacingSignIn.current = false;
+    announceHandover('handover-done');
+  }, []);
+
   /** After Cognito accepts the code: load the profile, or create the vault on first sign-in. */
   const afterSignIn = useCallback(async () => {
     const wk = wrappingKey.current!;
     userId.current = await auth.userId();
     await api.startSession();
+    releaseRecoveryHandover();
     let profile;
     try {
       profile = await api.getProfile();
@@ -293,7 +308,7 @@ export function App() {
       return;
     }
     await openVault();
-  }, [openVault, applyProfile]);
+  }, [openVault, applyProfile, releaseRecoveryHandover]);
 
   /**
    * Shows the code step. At login every failure gives LOGIN_FAILED: a wrong code keeps the
@@ -503,9 +518,18 @@ export function App() {
    */
   const forgotStartOver = async (mail: string, code: string, mfaCode: string): Promise<StartOverResult> => {
     let res: Awaited<ReturnType<typeof api.recoveryStartOver>>;
+    // With the authenticator the account is emptied now and every sign-in ends, other tabs'
+    // in this browser too: they step aside (handover) until the login that follows has its
+    // session, as for a recovery (afterSignIn releases them).
+    if (mfaCode) {
+      replacingSignIn.current = true;
+      recoveryHandover.current = true;
+      announceHandover('handover');
+    }
     try {
       res = await api.recoveryStartOver({ email: mail, code, ...(mfaCode ? { mfaCode } : {}) });
     } catch (err) {
+      releaseRecoveryHandover();
       if (err instanceof ApiError) {
         if (err.code === 'invalid_code') throw new Error('That code is not right. Check the email and try again.');
         if (err.code === 'code_expired') throw new Error('That code has expired. Go back to log in and start again.');
@@ -524,6 +548,7 @@ export function App() {
       forgot.current = { email: mail, token: res.recoveryToken, startOver: true };
       return { done: true };
     }
+    releaseRecoveryHandover();
     return { completesAt: res.completesAt ?? '' };
   };
 
@@ -535,6 +560,7 @@ export function App() {
       await api.recoveryComplete({ recoveryToken: f.token, authHash: keys.authHash });
     } catch (err) {
       if (err instanceof ApiError && err.code === 'invalid_token') {
+        releaseRecoveryHandover();
         throw new Error('This reset has expired. Start again from the first step.');
       }
       throw new Error('Something went wrong. Try again.');
@@ -544,6 +570,7 @@ export function App() {
     try {
       await login(f.email, password);
     } catch {
+      releaseRecoveryHandover();
       setScreen({ name: 'login', error: 'Your master password was set. Log in with it to set up your fresh vault.' });
     }
   };
@@ -559,9 +586,17 @@ export function App() {
     } catch {
       throw new Error('Your recovery key does not open this vault.');
     }
+    // Completing ends every sign-in, other tabs' in this browser too. They step aside
+    // (handover) until this tab's login with the new password has its session, so the 401 of
+    // an old sign-in there cannot log out (and clear the stored tokens of) the new one here;
+    // then they reload on it (afterSignIn releases them).
+    replacingSignIn.current = true;
+    recoveryHandover.current = true;
+    announceHandover('handover');
     try {
       await api.recoveryComplete({ recoveryToken: f.token, kdf: f.slot.kdf, masterSlot, authHash: keys.authHash });
     } catch (err) {
+      releaseRecoveryHandover();
       if (err instanceof ApiError && err.code === 'invalid_token') {
         throw new Error('This recovery has expired. Start again from the first step.');
       }
@@ -572,6 +607,7 @@ export function App() {
     try {
       await login(f.email, password);
     } catch {
+      releaseRecoveryHandover();
       setScreen({ name: 'login', error: 'Your master password was changed. Log in with the new one.' });
     }
   };
@@ -583,6 +619,7 @@ export function App() {
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return false;
+      if (err instanceof ApiError && err.code === 'reset_completing') throw new Error(RESET_COMPLETING);
       throw err;
     }
   };
@@ -592,6 +629,7 @@ export function App() {
     try {
       await api.cancelPendingReset();
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'reset_completing') throw new ResetCancelError(RESET_COMPLETING);
       if (!(err instanceof ApiError && err.status === 404)) throw err;
     }
     setPendingReset(null);
@@ -762,6 +800,12 @@ export function App() {
     sending: null as Promise<void> | null,
     /** Moves on with every right password, here or in another tab; older reports are dropped. */
     generation: 0,
+    /**
+     * The last reset the server has applied, as far as this page knows: every failure names
+     * it, so the server does not count one that a newer reset overtook on its way (a right
+     * password in another tab). '' before any.
+     */
+    since: '',
   });
   /** Sends the resets in order, one at a time; callers share the run that is on its way. */
   const sendResets = useCallback((): Promise<void> => {
@@ -771,6 +815,7 @@ export function App() {
         while (r.resets.length > 0) {
           const id = r.resets[0];
           await api.reportUnlockSucceeded(id);
+          r.since = id;
           if (r.resets[0] === id) r.resets.shift();
         }
       } finally {
@@ -801,13 +846,22 @@ export function App() {
     try {
       if (r.sending) await r.sending.catch(() => undefined);
       if (r.resets.length > 0) await sendResets();
+      let adopted = 0;
       while (r.pending.length > 0 && !ended) {
         const generation = r.generation;
         const id = r.pending[0];
-        const reported = await api.reportUnlockFailed(id);
+        const reported = await api.reportUnlockFailed(id, r.since);
         ended = reported.ended;
         // A right password elsewhere while this was on its way has already dropped the rest.
         if (r.generation !== generation) continue;
+        if (reported.stale) {
+          // Not counted: the server has applied a reset this page did not know of (another
+          // device's, or one from before this page loaded). This failure came after it, so it
+          // is sent again naming that reset.
+          if (++adopted > 3) throw new Error('wrong-unlock reset kept changing');
+          r.since = reported.reset ?? '';
+          continue;
+        }
         if (r.pending[0] === id) r.pending.shift();
         r.server = ended ? MAX_WRONG_UNLOCKS : MAX_WRONG_UNLOCKS - reported.attemptsLeft;
       }
@@ -981,13 +1035,20 @@ export function App() {
   }, [location.pathname, navigate]);
 
   // The master password and new-recovery-key forms keep the vault open behind it, so it auto-locks like the vault.
+  /** True while a new recovery key is being stored after its step-up (the busy screen). */
+  const keyBusy = useRef(false);
+  // Auto-lock runs on every screen that holds the Vault Key, the recovery words screens and the
+  // wait while a new recovery key is stored included.
   const unlocked =
     screen.name === 'vault' ||
     screen.name === 'settings' ||
     screen.name === 'sessions' ||
     screen.name === 'masterPassword' ||
     screen.name === 'deleteAccount' ||
-    screen.name === 'recoveryReauth';
+    screen.name === 'recoveryReauth' ||
+    screen.name === 'recoveryShow' ||
+    screen.name === 'recoveryConfirm' ||
+    (screen.name === 'busy' && keyBusy.current);
 
   /**
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
@@ -1025,9 +1086,6 @@ export function App() {
   const polling =
     unlocked && screen.name !== 'masterPassword' && screen.name !== 'deleteAccount' && screen.name !== 'recoveryReauth';
   useEffect(() => (polling ? startPolling(syncNow) : undefined), [polling, syncNow]);
-  const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
-  const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
-
   /**
    * A fresh sign-in with MFA for the master password change (TLP-007), account deletion (TLP-011)
    * and a new recovery key (TLP-040): the server needs one from the last 5 minutes. This sign-in
@@ -1041,6 +1099,33 @@ export function App() {
       stepUp.current = null;
     }
   }, [screen.name]);
+  /**
+   * A step-up already started has ended the sign-in the vault was opened with, so leaving the
+   * form then logs out to a fresh login (which also releases the other tabs). True when it did.
+   */
+  const halfSteppedUp = () => {
+    if (stepUp.current === null) return false;
+    void logout(true, '/login?reason=reauth');
+    return true;
+  };
+  /**
+   * Every lock (the button, its shortcut, auto-lock) goes through this. On the recovery words
+   * screens the words are dropped and the setup finishes at a fresh login, which makes and
+   * checks a new key.
+   */
+  const lockOrReauth = () => {
+    if (screen.name === 'recoveryShow' || screen.name === 'recoveryConfirm') {
+      void relogin(
+        screen.reason === 'replace'
+          ? 'Log in again to finish setting up your new recovery key.'
+          : 'Log in again to finish setting up your recovery key.',
+      );
+      return;
+    }
+    if (!halfSteppedUp()) lock();
+  };
+  const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
+  const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lockOrReauth);
   /**
    * Returns false when the sign-in could not go on; `away` then leaves the page signed out (by
    * default a logout to /login with the reauth message).
@@ -1091,8 +1176,9 @@ export function App() {
       await logout(true, '/login?reason=reauth');
       return false;
     }
+    // The other tabs keep waiting until the caller has finished with the new sign-in (the
+    // password change's outcome is known), so none loads the profile from before it.
     replacingSignIn.current = false;
-    announceHandover('handover-done');
     return true;
   };
 
@@ -1115,6 +1201,19 @@ export function App() {
       throw new Error('Your current master password is not right.');
     }
     if (!(await freshSignIn(old.authHash, code))) return null;
+    // Other tabs wait (handover) until the change's outcome is known here, then reload against
+    // the final profile, so none unlocks with a master slot the change replaces.
+    try {
+      return await changeOnNewSignIn(old, next, profile);
+    } finally {
+      announceHandover('handover-done');
+    }
+  };
+  const changeOnNewSignIn = async (
+    old: Awaited<ReturnType<typeof deriveKeys>>,
+    next: string,
+    profile: Profile,
+  ): Promise<string[] | null> => {
     const fresh = await deriveKeys(next, email, profile.kdf);
     const masterSlot = await newMasterSlot(profile.slots.master, old.wrappingKey, fresh.wrappingKey);
     let changed: Profile & { incomplete?: string[] };
@@ -1162,7 +1261,10 @@ export function App() {
     } catch {
       throw new Error('Your master password is not right.');
     }
-    return freshSignIn(keys.authHash, code);
+    const ok = await freshSignIn(keys.authHash, code);
+    // Nothing else waits on the new sign-in: the other tabs reload on it now.
+    if (ok) announceHandover('handover-done');
+    return ok;
   };
 
   /**
@@ -1204,9 +1306,24 @@ export function App() {
       announceHandover('handover-done');
       await relogin('Log in again to create a new recovery key.');
     });
+    if (!signedIn) return;
+    // Other tabs wait (handover) until the new key's outcome is known here, then reload.
+    keyBusy.current = true;
+    try {
+      await replaceOnNewSignIn(startLocks, profile, keys);
+    } finally {
+      keyBusy.current = false;
+      announceHandover('handover-done');
+    }
+  };
+  const replaceOnNewSignIn = async (
+    startLocks: number,
+    profile: Profile,
+    keys: Awaited<ReturnType<typeof deriveKeys>>,
+  ) => {
     // The page may have locked (auto-lock) while the sign-in ran: nothing more is done, and no
     // recovery words are shown on a locked page.
-    if (!signedIn || locks.current !== startLocks) return;
+    if (locks.current !== startLocks) return;
     setScreen({ name: 'busy', label: 'Creating your new recovery key…' });
     const finishByLogin = () => relogin('Log in again to finish setting up your new recovery key.');
     let fresh;
@@ -1254,7 +1371,7 @@ export function App() {
         <h2>Still there?</h2>
         <p>Your vault locks in {warning} seconds because of inactivity.</p>
         <div className="actions end">
-          <button className="secondary" onClick={lock}>Lock now</button>
+          <button className="secondary" onClick={lockOrReauth}>Lock now</button>
           <button className="primary" onClick={stay}>Stay unlocked</button>
         </div>
       </div>
@@ -1313,24 +1430,30 @@ export function App() {
       );
     case 'recoveryShow':
       return (
-        <RecoveryKeyShow
-          words={screen.words}
-          reason={screen.reason}
-          onNext={() => setScreen({ name: 'recoveryConfirm', words: screen.words, reason: screen.reason })}
-        />
+        <>
+          <RecoveryKeyShow
+            words={screen.words}
+            reason={screen.reason}
+            onNext={() => setScreen({ name: 'recoveryConfirm', words: screen.words, reason: screen.reason })}
+          />
+          {idleWarning}
+        </>
       );
     case 'recoveryConfirm':
       return (
-        <RecoveryKeyConfirm
-          words={screen.words}
-          onBack={() => setScreen({ name: 'recoveryShow', words: screen.words, reason: screen.reason })}
-          onDone={async () => {
-            await api.confirmRecovery();
-            const p = vaultStore.profile;
-            if (p) applyProfile({ ...p, recoveryKeyRequired: false });
-            await openVault();
-          }}
-        />
+        <>
+          <RecoveryKeyConfirm
+            words={screen.words}
+            onBack={() => setScreen({ name: 'recoveryShow', words: screen.words, reason: screen.reason })}
+            onDone={async () => {
+              await api.confirmRecovery();
+              const p = vaultStore.profile;
+              if (p) applyProfile({ ...p, recoveryKeyRequired: false });
+              await openVault();
+            }}
+          />
+          {idleWarning}
+        </>
       );
     case 'recoveryReauth':
       return (
@@ -1395,15 +1518,10 @@ export function App() {
         </>
       );
     case 'masterPassword': {
-      // A step-up already started has ended the sign-in the vault was opened with, so leaving
-      // the form then (Cancel, or Lock and its shortcut) logs out to a fresh login instead.
-      const halfSteppedUp = () => {
-        if (stepUp.current === null) return false;
-        void logout(true, '/login?reason=reauth');
-        return true;
-      };
+      // Leaving the form after a step-up started (Cancel, Lock, its shortcut or auto-lock) logs
+      // out to a fresh login instead (halfSteppedUp).
       return (
-        <VaultLayout email={email} onLock={() => halfSteppedUp() || lock()} onLogout={() => void logout()}>
+        <VaultLayout email={email} onLock={lockOrReauth} onLogout={() => void logout()}>
           <MasterPasswordChange
             onSubmit={changeMasterPassword}
             onDone={() => setScreen({ name: 'settings' })}
@@ -1414,19 +1532,17 @@ export function App() {
       );
     }
     case 'deleteAccount':
+      // As on the master password form: Lock, its shortcut and auto-lock work here, and leaving
+      // after a step-up started logs out to a fresh login (halfSteppedUp).
       return (
-        <>
+        <VaultLayout email={email} onLock={lockOrReauth} onLogout={() => void logout()}>
           <DeleteAccount
             onVerify={verifyForDelete}
             onDelete={deleteAccount}
-            onCancel={() => {
-              // A step-up already started has ended the sign-in the vault was opened with.
-              if (stepUp.current !== null) void logout(true, '/login?reason=reauth');
-              else setScreen({ name: 'vault' });
-            }}
+            onCancel={() => halfSteppedUp() || setScreen({ name: 'vault' })}
           />
           {idleWarning}
-        </>
+        </VaultLayout>
       );
     case 'goodbye':
       return <Goodbye onSignup={() => setScreen({ name: 'signup' })} />;

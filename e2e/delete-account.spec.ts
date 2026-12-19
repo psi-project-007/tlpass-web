@@ -101,3 +101,22 @@ test('deleting the account needs a fresh sign-in, leaves nothing, emails, and fr
   const again = await signUpToVault(page, email);
   expect(again.email).toBe(email);
 });
+
+test('the delete screen can be locked: the shortcut locks, and after a started step-up Lock logs out to a fresh login', async ({ page }) => {
+  test.setTimeout(120_000);
+  await stubBreachCheck(page);
+  const { key } = await signUpToVault(page, freshEmail('delete-lock'));
+  await openDelete(page);
+  await page.locator('input[name=master]').fill(master);
+  await page.keyboard.press('Control+Shift+L');
+  await expect(page.getByRole('heading', { name: 'Vault locked' })).toBeVisible();
+  await page.locator('input[name=master]').fill(master);
+  await page.getByRole('button', { name: 'Unlock' }).click();
+
+  // A wrong code: the step-up has ended the old sign-in and waits for a right code.
+  await openDelete(page);
+  await fillDelete(page, master, wrongCode(key));
+  await expect(page.getByText('That code did not work.', { exact: false })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Lock' }).click();
+  await expect(page).toHaveURL(/\/login\?reason=reauth$/);
+});
