@@ -109,3 +109,32 @@ test('a recovery key setup left before the check keeps the vault closed, and the
   await context.close();
   await offline.close();
 });
+
+test('a lost answer to the new recovery key sends the user to log in again, which finishes the new key', async ({ page }) => {
+  test.setTimeout(150_000);
+  await stubBreachCheck(page);
+  const { email, key } = await signUpToVault(page);
+
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Create a new recovery key' }).click();
+  // The server stores the new key, but the browser sees a connection reset.
+  await page.route(/\/profile\/recovery-key$/, async (route) => {
+    if (route.request().method() !== 'PUT') return route.continue();
+    await route.fetch();
+    await route.abort('connectionreset');
+  });
+  await page.getByLabel('Master password').fill(master);
+  await page.getByLabel('Code from your authenticator app').fill(totpCode(key, Date.now() + 30_000));
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByText('Log in again to finish setting up your new recovery key.')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('recovery-words')).toHaveCount(0);
+  await page.unroute(/\/profile\/recovery-key$/);
+
+  // The next login makes a new key and checks it before the vault opens.
+  await logIn(page, email, key);
+  await expect(page.getByRole('heading', { name: /recovery key/i })).toBeVisible({ timeout: 30_000 });
+  const words = await readWords(page);
+  expect(words).toHaveLength(12);
+  await confirmWords(page, words);
+  await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
+});
