@@ -7,6 +7,7 @@ import { filterEntries, isSearchShortcut } from '../vault/filter';
 import { splitTrash } from '../vault/load';
 import { useReveal } from '../vault/reveal';
 import { createCopier } from '../vault/copy';
+import { ConflictError } from '../vault/save';
 import { linkOf } from '../vault/links';
 import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
 
@@ -304,12 +305,18 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           onCopy={copy}
           onCancel={() => setEditing(null)}
           onSave={async (data) => {
-            if (editing === 'new') {
-              await actions.add(data);
-              notify('Entry saved.');
-            } else {
-              await actions.update(editing, data);
-              notify('Changes saved.');
+            try {
+              if (editing === 'new') {
+                await actions.add(data);
+                notify('Entry saved.');
+              } else {
+                await actions.update(editing, data);
+                notify('Changes saved.');
+              }
+            } catch (err) {
+              // The form was based on an old copy: close it, so the change is made again on the latest one.
+              if (!(err instanceof ConflictError)) throw err;
+              notify(err.message, 8000);
             }
             setEditing(null);
           }}
