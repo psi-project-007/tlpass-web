@@ -12,15 +12,20 @@ export async function openForgot(page: Page) {
 /** When each email last asked for a code: the API sends at most one a minute. */
 const lastStart = new Map<string, number>();
 
-/** Asks for the email code (at most one a minute) and enters it with these words. */
-export async function emailAndKey(page: Page, email: string, words: string[], before: string) {
+/** Asks for the email code (at most one a minute); returns it without entering it. */
+export async function emailCode(page: Page, email: string, before: string) {
   const wait = (lastStart.get(email) ?? 0) + 61_000 - Date.now();
   if (wait > 0) await page.waitForTimeout(wait);
   lastStart.set(email, Date.now());
   await page.getByLabel('Email').fill(email);
   await page.getByRole('button', { name: 'Send code' }).click();
   await expect(page.getByText(/we sent it a 6-digit code/)).toBeVisible();
-  const code = await inboxCode(page, email, before);
+  return inboxCode(page, email, before);
+}
+
+/** Asks for the email code (at most one a minute) and enters it with these words. */
+export async function emailAndKey(page: Page, email: string, words: string[], before: string) {
+  const code = await emailCode(page, email, before);
   await page.locator('input[name=email-code]').fill(code);
   await enterWords(page, words);
   return code;
