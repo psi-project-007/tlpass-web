@@ -315,6 +315,8 @@ export function App() {
   const toStep = useCallback(
     (step: SignInStep, mode: 'signup' | 'login') => {
       const failLogin = async () => {
+        // The login after a completed recovery cannot go on: the other tabs stop waiting.
+        releaseRecoveryHandover();
         wrappingKey.current = null;
         vaultStore.clear();
         setSettings(null);
@@ -333,13 +335,14 @@ export function App() {
           await afterSignIn();
         } catch {
           if (mode === 'login') return failLogin();
+          releaseRecoveryHandover();
           await auth.signOut().catch(() => undefined);
           setScreen({ name: 'login', error: 'Signed in, but the vault could not be opened. Check your connection and log in again.' });
         }
       };
       setScreen(step.kind === 'mfaSetup' ? { name: 'mfaSetup', secret: step.secret, submit } : { name: 'mfa', submit });
     },
-    [afterSignIn, setScreen],
+    [afterSignIn, setScreen, releaseRecoveryHandover],
   );
 
   /**
@@ -1231,6 +1234,10 @@ export function App() {
     if (locks.current !== startLocks) return;
     setScreen({ name: 'busy', label: 'Creating your new recovery key…' });
     const finishByLogin = () => relogin('Log in again to finish setting up your new recovery key.');
+    // Back to Settings, unless the page locked meanwhile: then the locked screen stays.
+    const backToSettings = () => {
+      if (locks.current === startLocks) setScreen({ name: 'settings' });
+    };
     let fresh;
     try {
       fresh = await newRecoveryKey(profile.slots.master, keys.wrappingKey);
@@ -1238,7 +1245,7 @@ export function App() {
     } catch (err) {
       if (err instanceof ApiError && err.status < 500) {
         // Refused: the current recovery key still works.
-        setScreen({ name: 'settings' });
+        backToSettings();
         return;
       }
       // No answer: the new key may be stored, which makes the old one useless and the vault
@@ -1247,7 +1254,7 @@ export function App() {
       const now = await api.getProfile().catch(() => null);
       if (now && !now.recoveryKeyRequired) {
         applyProfile(now);
-        setScreen({ name: 'settings' });
+        backToSettings();
       } else {
         await finishByLogin();
       }
