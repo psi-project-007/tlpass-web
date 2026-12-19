@@ -6,8 +6,6 @@
 
 export const CHANNEL = 'tlpass';
 /**
- * Messages on the tlpass channel: logout (TLP-006), lock (TLP-014), activity (TLP-015), and
-/**
  * Messages on the tlpass channel: logout (TLP-006), lock (TLP-014), activity (TLP-015),
  * unlocked (TLP-018: a right master password in one tab ends the row of wrong ones in all), and
  * handover / handover-done (TLP-007): one tab is replacing the sign-in every tab shares.
@@ -16,7 +14,8 @@ export type SessionMessage =
   | { type: 'logout' }
   | { type: 'lock' }
   | { type: 'activity' }
-  | { type: 'unlocked' }
+  /** reset: the id of the wrong-unlock reset the unlocking tab sends (TLP-018). */
+  | { type: 'unlocked'; reset?: string }
   | { type: 'handover' }
   | { type: 'handover-done' };
 
@@ -93,19 +92,22 @@ export function onHandoverElsewhere(onHandover: (phase: 'handover' | 'handover-d
 }
 
 /** TLP-018: tells the other tabs a right master password ended the row of wrong ones. */
-export function announceUnlocked(): void {
+export function announceUnlocked(reset?: string): void {
   if (typeof BroadcastChannel === 'undefined') return;
   const channel = new BroadcastChannel(CHANNEL);
-  channel.postMessage({ type: 'unlocked' } satisfies SessionMessage);
+  channel.postMessage({ type: 'unlocked', reset } satisfies SessionMessage);
   channel.close();
 }
 
-/** Calls onUnlocked when another tab unlocks with the right password. Returns the stop function. */
-export function onUnlockedElsewhere(onUnlocked: () => void): () => void {
+/**
+ * Calls onUnlocked when another tab unlocks with the right password, with the id of the reset
+ * that tab sends. Returns the stop function.
+ */
+export function onUnlockedElsewhere(onUnlocked: (reset?: string) => void): () => void {
   if (typeof BroadcastChannel === 'undefined') return () => undefined;
   const channel = new BroadcastChannel(CHANNEL);
   channel.onmessage = (event: MessageEvent<SessionMessage>) => {
-    if (event.data?.type === 'unlocked') onUnlocked();
+    if (event.data?.type === 'unlocked') onUnlocked(typeof event.data.reset === 'string' ? event.data.reset : undefined);
   };
   return () => channel.close();
 }
