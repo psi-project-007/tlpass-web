@@ -24,6 +24,8 @@ export interface AuthClient {
    * offline build keeps its fake passwords in the browser and updates its copy.
    */
   passwordChanged(email: string, authHash: string): Promise<void>;
+  /** TLP-011: the account was deleted. Cognito needs nothing more; the offline build forgets its copy. */
+  accountDeleted(email: string): Promise<void>;
 }
 
 /** The screens' view of src/auth/client.ts (Amplify v6, SRP). */
@@ -67,6 +69,8 @@ export class CognitoAuth implements AuthClient {
   }
 
   async passwordChanged() {}
+
+  async accountDeleted() {}
 }
 
 /** The fixed authenticator key of every offline account (20 bytes, like Cognito's). */
@@ -195,6 +199,12 @@ export class OfflineAuth implements AuthClient {
   async passwordChanged(email: string, authHash: string) {
     const account = this.accounts()[email];
     if (account) this.save(email, { ...account, authHash });
+  }
+
+  async accountDeleted(email: string) {
+    const { [email]: _gone, ...rest } = this.accounts();
+    localStorage.setItem(OFFLINE_ACCOUNTS_KEY, JSON.stringify(rest));
+    this.current = null;
   }
 
   /** The fake login keeps no token between pages, so a new page always asks to log in. */
