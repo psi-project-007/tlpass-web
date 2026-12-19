@@ -16,7 +16,8 @@ const NEXT = 'Purple-Lantern-Orbit-77';
 function renderFlow(overrides: Partial<Parameters<typeof ForgotPassword>[0]> = {}) {
   const props = {
     onStart: vi.fn(async () => undefined),
-    onVerify: vi.fn(async () => undefined),
+    onVerify: vi.fn(async (): Promise<'mfa' | 'password'> => 'mfa'),
+    onRequestWait: vi.fn(async () => '2026-12-22T10:00:00Z'),
     onMfa: vi.fn(async () => undefined),
     onComplete: vi.fn(async () => undefined),
     onBack: vi.fn(),
@@ -68,12 +69,34 @@ describe('ForgotPassword', () => {
   });
 
   it('keeps the step and shows the error when a check fails', async () => {
-    const p = renderFlow({ onVerify: vi.fn(async () => { throw new Error('That recovery key is not right.'); }) });
+    const p = renderFlow({ onVerify: vi.fn(async (): Promise<'mfa' | 'password'> => { throw new Error('That recovery key is not right.'); }) });
     await toKeyStep();
     await enterKey();
     expect(await screen.findByText('That recovery key is not right.')).toBeTruthy();
     expect(screen.queryByLabelText('Code from your authenticator app')).toBeNull();
     expect(p.onMfa).not.toHaveBeenCalled();
+  });
+
+  // TPASS-228 (TLP-039): the authenticator is lost too.
+  it('requests a timed recovery from the authenticator step and shows when it completes and how to cancel', async () => {
+    const p = renderFlow();
+    await toKeyStep();
+    await enterKey();
+    await screen.findByLabelText('Code from your authenticator app');
+    click('I lost my authenticator too');
+    expect(await screen.findByRole('heading', { name: 'Recovery requested' })).toBeTruthy();
+    expect(p.onRequestWait).toHaveBeenCalled();
+    expect(p.onMfa).not.toHaveBeenCalled();
+    expect(screen.getByRole('status').textContent).toMatch(/On .*2026.* we email you that you can finish/);
+    expect(screen.getByText(/cancel it with the link in the email/)).toBeTruthy();
+  });
+
+  it('goes straight to the new password once the wait is over', async () => {
+    renderFlow({ onVerify: vi.fn(async (): Promise<'mfa' | 'password'> => 'password') });
+    await toKeyStep();
+    await enterKey();
+    await screen.findByLabelText(/^New master password/);
+    expect(screen.queryByLabelText('Code from your authenticator app')).toBeNull();
   });
 
   // TPASS-224 AC2: the new password passes checkRules, isBreached and the confirmation.
