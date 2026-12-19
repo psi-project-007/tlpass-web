@@ -138,3 +138,22 @@ test('a lost answer to the new recovery key sends the user to log in again, whic
   await confirmWords(page, words);
   await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
 });
+
+test('auto-lock still runs on the new recovery words: it drops them, and a fresh login finishes the new key', async ({ page }) => {
+  test.setTimeout(120_000);
+  // A fake clock that runs at normal speed until the test moves it on.
+  await page.clock.install();
+  await stubBreachCheck(page);
+  const { key } = await signUpToVault(page);
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Create a new recovery key' }).click();
+  await page.getByLabel('Master password').fill(master);
+  await page.getByLabel('Code from your authenticator app').fill(totpCode(key, Date.now() + 30_000));
+  await page.getByRole('button', { name: 'Continue' }).click();
+  await expect(page.getByRole('heading', { name: 'Save your new recovery key' })).toBeVisible({ timeout: 30_000 });
+
+  // Left alone past the auto-lock time (15 minutes by default).
+  await page.clock.fastForward('16:00');
+  await expect(page.getByText('Log in again to finish setting up your new recovery key.')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('recovery-words')).toHaveCount(0);
+});
