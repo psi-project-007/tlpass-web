@@ -33,6 +33,7 @@ import { useSleepLock } from './vault/sleepLock';
 import { SessionsScreen } from './vault/Sessions';
 import { newMasterSlot, openMasterSlot } from './vault/master';
 import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling, syncOnce } from './vault/sync';
+import { announceUnlock, listenToTabs, requestKey } from './vault/tabs';
 import { SettingsScreen } from './vault/Settings';
 import { PendingChangeError, WrongPasswordError, vaultStore } from './vault/store';
 
@@ -245,9 +246,15 @@ export function App() {
     syncCursor.current = cursorAfterLoad(items);
   }, []);
 
+  /**
+   * Shows the vault once its entries are loaded. A lock that arrives during the load (another
+   * tab, the button, idle or sleep) wins: the locked screen stays, as for a shared unlock.
+   */
   const openVault = useCallback(async () => {
+    const key = vaultStore.key;
     setScreen({ name: 'busy', label: 'Decrypting your vault…' });
     await loadEntries();
+    if (!key || vaultStore.key !== key) return;
     setScreen({ name: 'vault' });
   }, [loadEntries]);
 
@@ -638,13 +645,41 @@ export function App() {
    */
   /** Goes up at every lock, so a long operation can tell that the page locked meanwhile. */
   const locks = useRef(0);
-  const lock = useCallback(() => {
-    locks.current += 1;
-    wrappingKey.current = null;
-    vaultStore.lock();
-    setScreen({ name: 'locked' }, { replace: true });
-    announceLock();
-  }, [setScreen]);
+  const lockTab = useCallback(
+    (announce: boolean) => {
+      locks.current += 1;
+      wrappingKey.current = null;
+      vaultStore.lock();
+      setScreen({ name: 'locked' }, { replace: true });
+      if (announce) announceLock();
+    },
+    [setScreen],
+  );
+  const lock = useCallback(() => lockTab(true), [lockTab]);
+
+  /**
+   * TLP-019: opens this tab with a key another tab shared. The profile is fetched and applied
+   * first, like a password unlock, so this tab uses the account's settings. A lock that arrives
+   * while it loads wins (the key is no longer this one), and a failure locks properly, dropping
+   * the key, so this tab neither answers key requests nor ignores the next shared unlock.
+   */
+  const openSharedKey = useCallback(
+    async (key: CryptoKey) => {
+      vaultStore.open(key);
+      setScreen({ name: 'busy', label: 'Decrypting your vault…' });
+      try {
+        const profile = await api.getProfile();
+        if (vaultStore.key !== key) return;
+        applyProfile(profile);
+        await loadEntries();
+        if (vaultStore.key !== key) return;
+        setScreen({ name: 'vault' });
+      } catch {
+        if (vaultStore.key === key) lockTab(false);
+      }
+    },
+    [setScreen, applyProfile, loadEntries, lockTab],
+  );
 
   /**
    * Logout (TLP-006): drop the keys and entries, end the sign-in (RevokeToken, DELETE
@@ -707,6 +742,13 @@ export function App() {
       if (mail && sub) {
         userId.current = sub;
         setEmail(mail);
+        // Another tab that is unlocked shares its key (TLP-019); else the unlock screen.
+        const key = await requestKey(sub);
+        if (!current) return;
+        if (key) {
+          await openSharedKey(key);
+          return;
+        }
         setScreen({ name: 'locked' }, { replace: true });
       } else {
         setScreen(startPath === '/login' ? loginScreen() : (PUBLIC[startPath] ?? loginScreen()), { replace: true });
@@ -715,7 +757,27 @@ export function App() {
     return () => {
       current = false;
     };
-  }, [setScreen, resumable, startPath]);
+  }, [setScreen, resumable, startPath, openSharedKey]);
+
+  // TLP-019: another tab's lock locks this one; its unlock opens this one with the same key;
+  // a new tab's key request is answered while this one is unlocked. Nothing is announced back.
+  const halfSteppedUpRef = useRef<() => boolean>(() => false);
+  const screenNameRef = useRef(screen.name);
+  screenNameRef.current = screen.name;
+  useEffect(
+    () =>
+      listenToTabs({
+        userId: () => userId.current,
+        key: () => vaultStore.key,
+        // A step-up already under way has ended this tab's sign-in: log out to a fresh login.
+        onLock: () => halfSteppedUpRef.current() || lockTab(false),
+        onUnlock: (key) => {
+          if (screenNameRef.current !== 'locked') return;
+          void openSharedKey(key);
+        },
+      }),
+    [lockTab, openSharedKey],
+  );
 
   // TPASS-154: any 401 from a signed-in API call means this sign-in has ended (for example from
   // the sessions list on another device), so the portal logs out.
@@ -913,6 +975,7 @@ export function App() {
     // Settings changed on another device apply from this unlock on (TLP-015). The unlock itself
     // used the profile in memory; a failed refresh keeps the settings this tab already has.
     void api.getProfile().then(applyProfile, () => undefined);
+    if (vaultStore.key) announceUnlock(userId.current, vaultStore.key);
     try {
       await openVault();
     } catch {
@@ -1139,6 +1202,15 @@ export function App() {
       return;
     }
     if (!halfSteppedUp()) lock();
+  };
+  // Another tab's lock takes the same way out (recovery words, a step-up under way) when it has
+  // one; otherwise the tab locks without announcing it again.
+  halfSteppedUpRef.current = () => {
+    if (screen.name === 'recoveryShow' || screen.name === 'recoveryConfirm') {
+      lockOrReauth();
+      return true;
+    }
+    return halfSteppedUp();
   };
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lockOrReauth);
