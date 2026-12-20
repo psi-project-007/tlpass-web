@@ -172,4 +172,34 @@ describe('createCopier', () => {
     await settle();
     expect(f.clipboard()).toBe('');
   });
+
+  // Codex (web #32): a clear whose clipboard read is still on its way never empties a newer copy.
+  it('a newer copy survives an older clear whose read comes back late', async () => {
+    vi.useFakeTimers();
+    let release: (t: string) => void = () => undefined;
+    const f = fakeEnv();
+    await f.copier.copy('Fake-Pass-1', true);
+    f.env.readText = vi.fn(() => new Promise<string>((r) => void (release = r)));
+    vi.advanceTimersByTime(CLIPBOARD_CLEAR_MS);
+    await settle();
+    expect(f.env.readText).toHaveBeenCalledTimes(1);
+    await f.copier.copy('demo@example.test', false);
+    release('Fake-Pass-1'); // the old snapshot
+    await settle();
+    expect(f.clipboard()).toBe('demo@example.test');
+  });
+
+  it('a newer copy survives a lock-time clear whose read comes back late', async () => {
+    vi.useFakeTimers();
+    let release: (t: string) => void = () => undefined;
+    const f = fakeEnv();
+    await f.copier.copy('Fake-Pass-1', true);
+    f.env.readText = vi.fn(() => new Promise<string>((r) => void (release = r)));
+    f.copier.dispose();
+    await settle();
+    await f.copier.copy('demo@example.test', false);
+    release('Fake-Pass-1');
+    await settle();
+    expect(f.clipboard()).toBe('demo@example.test');
+  });
 });
