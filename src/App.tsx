@@ -513,6 +513,7 @@ export function App() {
 
   // TLP-019: another tab's lock locks this one; its unlock opens this one with the same key;
   // a new tab's key request is answered while this one is unlocked. Nothing is announced back.
+  const halfSteppedUpRef = useRef<() => boolean>(() => false);
   const screenNameRef = useRef(screen.name);
   screenNameRef.current = screen.name;
   useEffect(
@@ -520,7 +521,8 @@ export function App() {
       listenToTabs({
         userId: () => userId.current,
         key: () => vaultStore.key,
-        onLock: () => lockTab(false),
+        // A step-up already under way has ended this tab's sign-in: log out to a fresh login.
+        onLock: () => halfSteppedUpRef.current() || lockTab(false),
         onUnlock: (key) => {
           if (screenNameRef.current !== 'locked') return;
           void openSharedKey(key);
@@ -888,7 +890,8 @@ export function App() {
     void logout(true, '/login?reason=reauth');
     return true;
   };
-  /** Every lock (the button, its shortcut, auto-lock) goes through this. */
+  halfSteppedUpRef.current = halfSteppedUp;
+  /** Every lock (the button, its shortcut, auto-lock, sleep; another tab's through halfSteppedUpRef) goes through this. */
   const lockOrReauth = () => {
     if (!halfSteppedUp()) lock();
   };
