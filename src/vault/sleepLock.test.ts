@@ -89,6 +89,32 @@ describe('startSleepLock', () => {
     expect(onLock).not.toHaveBeenCalled();
   });
 
+  it('does not lock on return 40 seconds after a slowed hidden beat', () => {
+    const f = fakeEnv();
+    const onLock = vi.fn();
+    startSleepLock(onLock, f.env);
+    f.setHidden(true);
+    for (let i = 0; i < 6; i++) {
+      f.sleep(60_000);
+      f.run(1);
+    }
+    f.sleep(40_000);
+    f.setHidden(false);
+    f.run(30_000);
+    expect(onLock).not.toHaveBeenCalled();
+  });
+
+  it('still locks when a hidden tab slept longer than 2 minutes and then shows', () => {
+    const f = fakeEnv();
+    const onLock = vi.fn();
+    startSleepLock(onLock, f.env);
+    f.setHidden(true);
+    f.run(TICK_MS);
+    f.sleep(121_000);
+    f.setHidden(false);
+    expect(onLock).toHaveBeenCalledOnce();
+  });
+
   it('locks a tab hidden for 15 minutes, by its timer or when it shows (AC3)', () => {
     const f = fakeEnv();
     const onLock = vi.fn();
