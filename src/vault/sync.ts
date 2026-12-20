@@ -61,28 +61,37 @@ export function replaceIfNewer(entries: Entry[], answer: Entry): Entry[] {
 /**
  * Calls poll every SYNC_INTERVAL_MS while the page is visible, and at once when it becomes
  * visible again. Nothing runs while it is hidden; the caller starts this only while unlocked and
- * stops it on lock. Polls never overlap. Returns the stop function.
+ * stops it on lock. Polls never overlap. Each poll gets a signal that is aborted when the page
+ * is hidden or polling stops, so a poll part way through its pages asks for no more (the poll
+ * keeps its cursor and the next one starts from there). Returns the stop function.
  */
-export function startPolling(poll: () => Promise<void>, interval = SYNC_INTERVAL_MS, doc: Document = document): () => void {
-  let running = false;
+export function startPolling(
+  poll: (signal: AbortSignal) => Promise<void>,
+  interval = SYNC_INTERVAL_MS,
+  doc: Document = document,
+): () => void {
+  let current: AbortController | null = null;
   const run = async () => {
-    if (running || doc.visibilityState !== 'visible') return;
-    running = true;
+    if (current || doc.visibilityState !== 'visible') return;
+    const mine = new AbortController();
+    current = mine;
     try {
-      await poll();
+      await poll(mine.signal);
     } catch {
-      // The next poll tries again.
+      // Aborted, or failed: the next poll tries again.
     } finally {
-      running = false;
+      if (current === mine) current = null;
     }
   };
   const timer = window.setInterval(() => void run(), interval);
   const onVisible = () => {
     if (doc.visibilityState === 'visible') void run();
+    else current?.abort();
   };
   doc.addEventListener('visibilitychange', onVisible);
   return () => {
     window.clearInterval(timer);
     doc.removeEventListener('visibilitychange', onVisible);
+    current?.abort();
   };
 }
