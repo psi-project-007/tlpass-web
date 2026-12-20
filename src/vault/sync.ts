@@ -115,3 +115,26 @@ export function startPolling(
     current?.abort();
   };
 }
+
+/**
+ * A full read of the vault (unlock, Refresh, the import preview and its recount) merged into
+ * the cache as it is when the read answers (TLP-033). A poll or a save may have brought a newer
+ * version, or a new entry, while the read was on its way, and the poll has moved the cursor past
+ * it, so it would not come again: those stay. Anything else follows the read, so an entry the
+ * read no longer has is gone. One deleted for good here meanwhile is not brought back.
+ */
+export function mergeFullRead(
+  before: Entry[],
+  now: Entry[],
+  read: Entry[],
+  deletedForGood: ReadonlyMap<string, number> = new Map(),
+): Entry[] {
+  const gone = (e: Entry) => e.version <= (deletedForGood.get(e.id) ?? -Infinity);
+  const byId = new Map(read.filter((e) => !gone(e)).map((e) => [e.id, e]));
+  const seen = new Map(before.map((e) => [e.id, e.version]));
+  for (const c of now) {
+    const r = byId.get(c.id);
+    if (r ? c.version > r.version : seen.get(c.id) !== c.version && !gone(c)) byId.set(c.id, c);
+  }
+  return [...byId.values()];
+}
