@@ -33,6 +33,7 @@ export interface VaultActions {
   lock: () => void;
   logout: () => void;
   openSettings: () => void;
+  openImport: () => void;
 }
 
 function initials(name: string) {
@@ -198,6 +199,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
         <>
           <button className="secondary" onClick={() => setShowGenerator(!showGenerator)}>Generator</button>
           <button className="secondary" onClick={() => run(actions.reload)} title="Load the latest changes from your other devices">Refresh</button>
+          <button className="secondary" onClick={actions.openImport}>Import</button>
           <button className="secondary" onClick={actions.openSettings}>Settings</button>
         </>
       }

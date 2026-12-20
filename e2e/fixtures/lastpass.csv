@@ -1,0 +1,3 @@
+url,username,password,totp,extra,name,grouping,fav
+https://social.lastpass-fake.example.test,lp.user@example.test,Fake-Lp-Pass-401!,,Fake lastpass note,Fake LastPass Social,Fake,0
+https://news.lastpass-fake.example.test,lp.user@example.test,"Fake-Lp-""Quoted""-402!",,,Fake LastPass News,,0
