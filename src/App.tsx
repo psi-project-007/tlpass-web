@@ -36,7 +36,7 @@ type Screen =
   | { name: 'locked' }
   | { name: 'vault' }
   | { name: 'settings' }
-  | { name: 'sessions' };
+  | { name: 'sessions' }
   | { name: 'import' };
 
 /**
