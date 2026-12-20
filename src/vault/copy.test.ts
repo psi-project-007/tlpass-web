@@ -14,6 +14,7 @@ function fakeEnv(over: Partial<ClipboardEnv> = {}) {
     hasFocus: () => focused,
     setTimeout: (fn, ms) => setTimeout(fn, ms) as unknown as number,
     clearTimeout: (id) => clearTimeout(id),
+    digest: async (t: string) => `fp:${t.length}:${[...t].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)}`,
     ...over,
   };
   return {
@@ -109,6 +110,95 @@ describe('createCopier', () => {
     vi.advanceTimersByTime(20_000);
     await f.copier.copy('demo@example.test', false);
     vi.advanceTimersByTime(CLIPBOARD_CLEAR_MS);
+    await settle();
+    expect(f.clipboard()).toBe('demo@example.test');
+  });
+
+  // Codex (web #32): locking right after copying leaves no timer holding the password.
+  it('on lock stops the timer and clears a copied password that is still there', async () => {
+    vi.useFakeTimers();
+    const f = fakeEnv();
+    await f.copier.copy('Fake-Pass-1', true);
+    expect(vi.getTimerCount()).toBe(1);
+    f.copier.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    await settle();
+    expect(f.clipboard()).toBe('');
+  });
+
+  it('on lock leaves text copied elsewhere alone', async () => {
+    vi.useFakeTimers();
+    const f = fakeEnv();
+    await f.copier.copy('Fake-Pass-1', true);
+    f.setClipboard('unrelated fake text');
+    f.copier.dispose();
+    await settle();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(f.clipboard()).toBe('unrelated fake text');
+  });
+
+  it('a clipboard read in flight at lock still clears only a confirmed match', async () => {
+    vi.useFakeTimers();
+    let release: (t: string) => void = () => undefined;
+    const f = fakeEnv();
+    f.env.readText = vi.fn(() => new Promise<string>((r) => void (release = r)));
+    await f.copier.copy('Fake-Pass-1', true);
+    f.copier.dispose();
+    await settle();
+    expect(f.env.readText).toHaveBeenCalledTimes(1);
+    release('Fake-Pass-1');
+    await settle();
+    expect(f.clipboard()).toBe('');
+  });
+
+  it('a copy still being written when the vault locks schedules nothing', async () => {
+    vi.useFakeTimers();
+    let done: () => void = () => undefined;
+    const f = fakeEnv();
+    f.env.writeText = vi.fn(() => new Promise<void>((r) => void (done = r)));
+    const copying = f.copier.copy('Fake-Pass-1', true);
+    f.copier.dispose();
+    done();
+    await copying;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('a disposed copier copies again after an unlock', async () => {
+    vi.useFakeTimers();
+    const f = fakeEnv();
+    f.copier.dispose();
+    await f.copier.copy('Fake-Pass-2', true);
+    vi.advanceTimersByTime(CLIPBOARD_CLEAR_MS);
+    await settle();
+    expect(f.clipboard()).toBe('');
+  });
+
+  // Codex (web #32): a clear whose clipboard read is still on its way never empties a newer copy.
+  it('a newer copy survives an older clear whose read comes back late', async () => {
+    vi.useFakeTimers();
+    let release: (t: string) => void = () => undefined;
+    const f = fakeEnv();
+    await f.copier.copy('Fake-Pass-1', true);
+    f.env.readText = vi.fn(() => new Promise<string>((r) => void (release = r)));
+    vi.advanceTimersByTime(CLIPBOARD_CLEAR_MS);
+    await settle();
+    expect(f.env.readText).toHaveBeenCalledTimes(1);
+    await f.copier.copy('demo@example.test', false);
+    release('Fake-Pass-1'); // the old snapshot
+    await settle();
+    expect(f.clipboard()).toBe('demo@example.test');
+  });
+
+  it('a newer copy survives a lock-time clear whose read comes back late', async () => {
+    vi.useFakeTimers();
+    let release: (t: string) => void = () => undefined;
+    const f = fakeEnv();
+    await f.copier.copy('Fake-Pass-1', true);
+    f.env.readText = vi.fn(() => new Promise<string>((r) => void (release = r)));
+    f.copier.dispose();
+    await settle();
+    await f.copier.copy('demo@example.test', false);
+    release('Fake-Pass-1');
     await settle();
     expect(f.clipboard()).toBe('demo@example.test');
   });

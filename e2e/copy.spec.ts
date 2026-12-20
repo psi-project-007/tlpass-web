@@ -42,15 +42,17 @@ test('copy buttons, the 30-second clear, last used and a silent retry on a versi
   await expect(page.locator('.row .row-title').first()).toHaveText('Fake Mail');
 
   // AC3: with focus, the clipboard is empty 30 seconds later.
-  await page.clock.fastForward(29_000);
+  // runFor fires every timer on the way, as on an awake device; a fastForward jump past the
+  // sleep lock's 5-second beat would look like a 30-second sleep and lock the vault (TLP-017).
+  await page.clock.runFor(29_000);
   expect(await clipboard(page)).toBe('Fake-Mail-Secret-1');
-  await page.clock.fastForward(1_000);
+  await page.clock.runFor(1_000);
   await expect.poll(() => clipboard(page)).toBe('');
 
   // AC3: text copied elsewhere after the password is never cleared.
   await row.getByRole('button', { name: 'Copy password of Fake Mail' }).click();
   await page.evaluate(() => navigator.clipboard.writeText('unrelated fake text'));
-  await page.clock.fastForward(30_000);
+  await page.clock.runFor(30_000);
   await page.waitForTimeout(200);
   expect(await clipboard(page)).toBe('unrelated fake text');
 
@@ -70,7 +72,7 @@ test('copy buttons, the 30-second clear, last used and a silent retry on a versi
   await other.close();
 
   // Past the one-minute debounce, so this copy saves again from the now stale version.
-  await page.clock.fastForward(61_000);
+  await page.clock.runFor(61_000);
   const conflict = page.waitForResponse((r) => isPut(r) && r.status() === 409);
   const retried = page.waitForResponse((r) => isPut(r) && r.status() === 200);
   await row.getByRole('button', { name: 'Copy password of Fake Mail' }).click();
