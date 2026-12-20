@@ -135,4 +135,51 @@ describe('startPolling', () => {
     expect(poll).toHaveBeenCalledTimes(3);
     stop();
   });
+
+  // Codex (web #40): a poll part way through its pages is told to stop when polling stops (lock)
+  // or the page is hidden, so it asks for no further page.
+  async function pagedPoll() {
+    const requests: string[] = [];
+    let release!: () => void;
+    const poll = vi.fn(async (signal: AbortSignal) => {
+      for (let page = 0; ; page++) {
+        signal.throwIfAborted();
+        requests.push(`page ${page}`);
+        await new Promise<void>((r) => (release = r)); // the page is on its way
+      }
+    });
+    return { poll, requests, release: () => release() };
+  }
+
+  it.each([
+    ['the vault locks (polling stops)', (stop: () => void) => stop()],
+    ['the page is hidden', () => setVisibility('hidden')],
+  ])('asks for no further page once %s', async (_, end) => {
+    vi.useFakeTimers();
+    const p = await pagedPoll();
+    const stop = startPolling(p.poll, 1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(p.requests).toEqual(['page 0']);
+    end(stop);
+    p.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(p.requests).toEqual(['page 0']);
+    stop();
+  });
+
+  it('polls again from the start once visible after an aborted poll', async () => {
+    vi.useFakeTimers();
+    const p = await pagedPoll();
+    const stop = startPolling(p.poll, 1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    setVisibility('hidden');
+    p.release();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(p.poll).toHaveBeenCalledTimes(1);
+    setVisibility('visible');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(p.poll).toHaveBeenCalledTimes(2);
+    expect(p.requests).toEqual(['page 0', 'page 0']);
+    stop();
+  });
 });
