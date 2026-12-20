@@ -23,6 +23,15 @@ function renderSettings(onSave = vi.fn().mockResolvedValue(undefined)) {
 }
 
 describe('SettingsScreen', () => {
+  it('shows lock on sleep on and saves it off, keeping the period (TLP-017 AC4)', async () => {
+    const onSave = renderSettings();
+    const box = screen.getByRole('checkbox', { name: 'Lock when my device sleeps' }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    fireEvent.click(box);
+    expect(onSave).toHaveBeenCalledWith({ autoLockMinutes: 5, lockOnSleep: false });
+    expect((await screen.findByRole('status')).textContent).toContain('Saved.');
+  });
+
   it('offers 1, 5, 15, 30 and 60 minutes with the current value selected', () => {
     renderSettings();
     const select = screen.getByRole('combobox', { name: /Lock after inactivity/ }) as HTMLSelectElement;

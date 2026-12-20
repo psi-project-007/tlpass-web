@@ -6,7 +6,7 @@ import { VaultLayout } from './Layout';
 type Settings = Profile['settings'];
 
 /**
- * /settings (TLP-015): Security → auto-lock period. A change is saved at once through
+ * /settings (TLP-015, TLP-017): Security → auto-lock period and lock on sleep. A change is saved at once through
  * PUT /profile/settings and applies in this tab straight away.
  */
 export function SettingsScreen({
@@ -32,10 +32,10 @@ export function SettingsScreen({
 }) {
   const [status, setStatus] = useState<{ kind: 'idle' | 'saving' | 'saved' | 'error'; text?: string }>({ kind: 'idle' });
 
-  const change = async (minutes: number) => {
+  const change = async (next: Partial<Settings>) => {
     setStatus({ kind: 'saving' });
     try {
-      await onSave({ ...settings, autoLockMinutes: minutes });
+      await onSave({ ...settings, ...next });
       setStatus({ kind: 'saved', text: 'Saved. Your other devices use it after their next unlock.' });
     } catch {
       setStatus({ kind: 'error', text: 'Could not save. Check your connection and try again.' });
@@ -59,7 +59,7 @@ export function SettingsScreen({
               name="autoLockMinutes"
               value={settings.autoLockMinutes}
               disabled={status.kind === 'saving'}
-              onChange={(e) => void change(Number(e.target.value))}
+              onChange={(e) => void change({ autoLockMinutes: Number(e.target.value) })}
             >
               {AUTO_LOCK_CHOICES.map((m) => (
                 <option key={m} value={m}>
@@ -69,6 +69,17 @@ export function SettingsScreen({
             </select>
             <span className="field-hint">The vault locks when no TLPass tab has been used for this long. A warning shows 30 seconds before.</span>
           </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              name="lockOnSleep"
+              checked={settings.lockOnSleep}
+              disabled={status.kind === 'saving'}
+              onChange={(e) => void change({ lockOnSleep: e.target.checked })}
+            />
+            Lock when my device sleeps
+          </label>
+          <p className="field-hint">Also locks when the TLPass tab stays in the background for 15 minutes. Switching tabs for a moment does not lock.</p>
           {status.text && (
             <p role="status" className={status.kind === 'error' ? 'error' : 'muted small'}>
               {status.text}
