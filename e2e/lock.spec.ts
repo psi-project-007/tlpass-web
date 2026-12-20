@@ -6,8 +6,8 @@ import { heapSnapshot, master, signUpToVault, stubBreachCheck } from './helpers'
 
 const tag = Math.random().toString(36).slice(2, 10);
 const seeded = [
-  { name: `Lock-bank-${tag}`, username: `lock.user.${tag}`, password: `Lock-Pass-${tag}-A1`, notes: `lock note ${tag}` },
-  { name: `Lock-mail-${tag}`, username: `mail.user.${tag}`, password: `Mail-Pass-${tag}-B2`, notes: `mail note ${tag}` },
+  { name: `Lock-bank-${tag}`, url: `https://lock-bank-${tag}.example.test/login`, username: `lock.user.${tag}`, password: `Lock-Pass-${tag}-A1`, notes: `lock note ${tag}` },
+  { name: `Lock-mail-${tag}`, url: `https://lock-mail-${tag}.example.test/inbox`, username: `mail.user.${tag}`, password: `Mail-Pass-${tag}-B2`, notes: `mail note ${tag}` },
 ];
 const values = seeded.flatMap((e) => Object.values(e));
 
@@ -46,7 +46,24 @@ test('the lock button is on the list, the entry view and the edit form', async (
 
 test('locking from the open edit form leaves no entry value on screen or in memory', async () => {
   // The values are in the page before locking, so the checks below mean something.
-  expect(await heapSnapshot(page)).toContain(seeded[1].name);
+  // Searching parses every row's link (TPASS-191); those parsed links must go with the entries.
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByLabel('Search').fill('lock');
+  await page.getByLabel('Search').fill('');
+  await page.locator('.row', { hasText: seeded[0].name }).click();
+  // Codex (web #32): a copied password's 30-second clipboard clear must not keep the password
+  // after the lock, also while its clipboard read is still on its way (held here).
+  await page.getByTestId('entry-detail').getByRole('button', { name: 'Copy password' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(seeded[0].password);
+  await page.evaluate(() => {
+    const w = window as unknown as { realRead: () => Promise<string>; releaseRead?: () => void };
+    w.realRead = navigator.clipboard.readText.bind(navigator.clipboard);
+    navigator.clipboard.readText = () => new Promise((resolve) => (w.releaseRead = () => void w.realRead().then(resolve)));
+  });
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const before = await heapSnapshot(page);
+  expect(before).toContain(seeded[1].name);
+  expect(before).toContain(seeded[1].url);
   await lockButton().click();
   await expect(page.getByRole('heading', { name: 'Vault locked' })).toBeVisible();
   await expect(page).toHaveURL(/\/unlock$/);
@@ -59,6 +76,15 @@ test('locking from the open edit form leaves no entry value on screen or in memo
   }
   const heap = await heapSnapshot(page);
   expect(values.filter((value) => heap.includes(value))).toEqual([]);
+
+  // The lock's own clipboard check was in flight; once it reads back, the password is cleared.
+  expect(await page.evaluate(() => typeof (window as unknown as { releaseRead?: () => void }).releaseRead)).toBe('function');
+  await page.evaluate(() => {
+    const w = window as unknown as { realRead: () => Promise<string>; releaseRead: () => void };
+    w.releaseRead();
+    navigator.clipboard.readText = w.realRead;
+  });
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('');
 });
 
 test('Back after locking stays on the unlock screen', async () => {
