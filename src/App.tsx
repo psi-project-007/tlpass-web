@@ -939,7 +939,8 @@ export function App() {
     screen.name === 'settings' ||
     screen.name === 'sessions' ||
     screen.name === 'masterPassword' ||
-    screen.name === 'deleteAccount';
+    screen.name === 'deleteAccount' ||
+    screen.name === 'import';
     screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions' || screen.name === 'masterPassword' || screen.name === 'import';
 
   /**
