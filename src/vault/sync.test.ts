@@ -194,7 +194,7 @@ describe('syncOnce', () => {
     const stop = new AbortController();
     let answer!: (v: { items: string[]; cursor: string }) => void;
     const apply = vi.fn(async () => true);
-    const poll = syncOnce(cursor, () => new Promise((r) => (answer = r)), apply, stop.signal);
+    const poll = syncOnce<string>(cursor, () => new Promise((r) => (answer = r)), apply, stop.signal);
     stop.abort(); // the tab is hidden (or the vault locks) while the last page is on its way
     answer({ items: ['changed row'], cursor: C1 });
     await poll;
