@@ -667,7 +667,8 @@ export function App() {
       // In the background and silent: a failure only means 'last used' is not updated.
       const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id) ?? entry;
       const touch = touchLastUsed({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, latest)
-        .then((saved) => vaultStore.setEntries(key, (all) => mergeChanges(all, [saved], [], deletedForGood(key))))
+        // A poll may have merged a newer version meanwhile: keep it.
+        .then((saved) => vaultStore.setEntries(key, (all) => replaceIfNewer(all, saved)))
         .catch(() => undefined)
         .finally(() => pendingTouch.current.delete(entry.id));
       pendingTouch.current.set(entry.id, touch);
