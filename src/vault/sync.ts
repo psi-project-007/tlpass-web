@@ -59,6 +59,26 @@ export function replaceIfNewer(entries: Entry[], answer: Entry): Entry[] {
 }
 
 /**
+ * One poll: the changes after the cursor, then apply, and only then the new cursor. A poll
+ * abandoned on its way (signal aborted by a lock or a hidden tab, even on its last page) applies
+ * nothing and leaves the cursor, and so does one whose apply could not merge (the vault locked
+ * meanwhile): the next poll asks again from the same place, so no change is skipped. A cursor
+ * moved meanwhile by a full load stays as that load set it.
+ */
+export async function syncOnce<T>(
+  cursor: { current: string },
+  fetchChanges: (since: string, signal?: AbortSignal) => Promise<{ items: T[]; cursor: string }>,
+  apply: (items: T[]) => Promise<boolean>,
+  signal?: AbortSignal,
+): Promise<void> {
+  const since = cursor.current;
+  const changes = await fetchChanges(since, signal);
+  if (signal?.aborted) return;
+  if (!(await apply(changes.items))) return;
+  if (cursor.current === since) cursor.current = changes.cursor;
+}
+
+/**
  * Calls poll every SYNC_INTERVAL_MS while the page is visible, and at once when it becomes
  * visible again. Nothing runs while it is hidden; the caller starts this only while unlocked and
  * stops it on lock. Polls never overlap. Each poll gets a signal that is aborted when the page
