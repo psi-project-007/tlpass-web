@@ -18,6 +18,7 @@ import { createVault, deriveKeys, recoveryVerifier } from './lib/keys';
 import { LostMfa, ResetBanner, ResetCancel, resetTime } from './screens/LostMfa';
 import { DeleteAccount, Goodbye } from './screens/DeleteAccount';
 import { decryptAll } from './vault/load';
+import { editBase, touchDebouncer, touchLastUsed } from './vault/save';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { MasterPasswordChange } from './screens/MasterPasswordChange';
@@ -746,6 +747,9 @@ export function App() {
     vaultStore.setEntries(key, (all) => mergeChanges(all, [entry], [], deletedForGood(key)));
   };
 
+  const shouldTouch = useRef(touchDebouncer());
+  const pendingTouch = useRef(new Map<string, Promise<void>>());
+
   const conflictAware = async (fn: () => Promise<void>) => {
     try {
       await fn();
@@ -775,9 +779,14 @@ export function App() {
   const actions: VaultActions = {
     add: (data) => conflictAware(() => save(crypto.randomUUID(), data)),
     update: (entry, data) =>
-      conflictAware(() =>
-        save(entry.id, data, entry.version, data.password === entry.password ? entry.lastChangedAt : undefined),
-      ),
+      conflictAware(async () => {
+        // A 'last used' save from a copy in this tab is not a conflict with this edit.
+        await pendingTouch.current.get(entry.id);
+        const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id);
+        const { version, lastUsedAt } = editBase(entry, latest);
+        const withUse = lastUsedAt ? { ...data, lastUsedAt } : data;
+        await save(entry.id, withUse, version, data.password === entry.password ? entry.lastChangedAt : undefined);
+      }),
     trash: (entry) => conflictAware(() => replace(api.trashItem(entry.id))),
     restore: (entry) => conflictAware(() => replace(api.restoreItem(entry.id))),
     remove: (entry) =>
@@ -816,6 +825,17 @@ export function App() {
         }
         throw new Error('Could not refresh. Check your connection and try again.');
       }
+    },
+    used: (entry) => {
+      const key = vaultStore.key;
+      if (!key || !shouldTouch.current(entry.id)) return;
+      // In the background and silent: a failure only means 'last used' is not updated.
+      const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id) ?? entry;
+      const touch = touchLastUsed({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, latest)
+        .then((saved) => vaultStore.setEntries(key, (all) => mergeChanges(all, [saved], [], deletedForGood(key))))
+        .catch(() => undefined)
+        .finally(() => pendingTouch.current.delete(entry.id));
+      pendingTouch.current.set(entry.id, touch);
     },
     lock,
     openSettings: () => setScreen({ name: 'settings' }),
