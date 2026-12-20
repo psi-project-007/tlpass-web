@@ -9,7 +9,7 @@ import { Vault, type VaultActions } from './Vault';
 
 const actions = (): VaultActions => ({
   add: vi.fn(), update: vi.fn(), trash: vi.fn(), restore: vi.fn(), remove: vi.fn(),
-  emptyTrash: vi.fn(), reload: vi.fn(), lock: vi.fn(), logout: vi.fn(), openSettings: vi.fn(),
+  emptyTrash: vi.fn(), reload: vi.fn(), used: vi.fn(), lock: vi.fn(), logout: vi.fn(), openSettings: vi.fn(),
 });
 
 const entry = (name: string, over: Partial<Entry> = {}): Entry => ({
@@ -132,5 +132,46 @@ describe('entry view', () => {
     open('Bank of Fakes');
     const date = new Date('2026-12-09T00:00:00Z').toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
     expect(detail().textContent).toContain(`Password last changed ${date}`);
+  });
+});
+
+describe('copy buttons', () => {
+  beforeEach(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined), readText: vi.fn().mockResolvedValue('') },
+    });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('are in each list row and in the entry view, and a password copy records last used', async () => {
+    const acts = actions();
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Copy username of Fake Mail' }));
+    await vi.waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('demo@example.test'));
+    expect(acts.used).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy password of Fake Mail' }));
+    await vi.waitFor(() => expect(acts.used).toHaveBeenCalledWith(ENTRIES[0]));
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('Secret-Mail-111');
+
+    fireEvent.click(screen.getByText('Bank of Fakes', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy username' }));
+    await vi.waitFor(() => expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('fake.saver'));
+    fireEvent.click(screen.getByRole('button', { name: 'Copy password' }));
+    await vi.waitFor(() => expect(acts.used).toHaveBeenLastCalledWith(ENTRIES[1]));
+    expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith('Secret-Bank-222');
+  });
+
+  it("shows 'Copied' for 2 seconds", async () => {
+    vi.useFakeTimers();
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={actions()} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Copy username of Fake Mail' }));
+    });
+    expect(screen.getByRole('status').textContent).toBe('Copied');
+    act(() => vi.advanceTimersByTime(1_900));
+    expect(screen.queryByRole('status')).not.toBeNull();
+    act(() => vi.advanceTimersByTime(200));
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });
