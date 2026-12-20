@@ -54,6 +54,8 @@ test('adds an entry and stores only ciphertext and the allowed plain fields', as
     page.waitForResponse((r) => r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/items')),
     save.click(),
   ]);
+  // The note shows for a few seconds only: check it before the slower DynamoDB read on dev.
+  await expect(page.getByText('Entry saved.')).toBeVisible();
   const sentText = request.postData() ?? '';
   const sent = JSON.parse(sentText) as Record<string, unknown>;
   const storedText = await response.text();
@@ -87,7 +89,6 @@ test('adds an entry and stores only ciphertext and the allowed plain fields', as
   }
 
   // AC4: in the list at once, with no reload of the vault.
-  await expect(page.getByText('Entry saved.')).toBeVisible();
   await expect(page.locator('.row', { hasText: ENTRY.name })).toBeVisible();
   expect(listCalls, 'GET /items after save').toEqual([]);
 
