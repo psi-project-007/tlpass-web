@@ -81,3 +81,38 @@ describe('signed-in calls (TPASS-154)', () => {
     setUnauthorizedHandler(() => undefined);
   });
 });
+
+// Codex (web #40): a sync poll part way through its pages asks for no more once the vault
+// locks or the tab is hidden (its signal is aborted), and the caller keeps its cursor.
+describe('api.listChangedItems', () => {
+  it('asks for no further page after the signal is aborted', async () => {
+    const seen: string[] = [];
+    let release!: () => void;
+    const fetchMock = vi.fn(async (url: string) => {
+      seen.push(url);
+      await new Promise<void>((r) => (release = r));
+      return new Response(JSON.stringify({ items: [item('a')], nextToken: 'Yg' }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const { api } = await import('./api');
+    const stop = new AbortController();
+    const changes = api.listChangedItems('2026-12-20T10:00:00.000000Z', stop.signal);
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    stop.abort();
+    release();
+    await expect(changes).rejects.toMatchObject({ name: 'AbortError' });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('follows every page and returns the last cursor without a signal', async () => {
+    const pages: Record<string, unknown> = {
+      '': { items: [item('a')], nextToken: 'Yg' },
+      Yg: { items: [item('b')], cursor: '2026-12-20T10:05:00.000000Z' },
+    };
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(pages[new URL(url).searchParams.get('nextToken') ?? '']), { status: 200 })));
+    const { api } = await import('./api');
+    const changes = await api.listChangedItems('2026-12-20T10:00:00.000000Z', new AbortController().signal);
+    expect(changes.items.map((i) => i.id)).toEqual(['a', 'b']);
+    expect(changes.cursor).toBe('2026-12-20T10:05:00.000000Z');
+  });
+});
