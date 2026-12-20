@@ -42,9 +42,11 @@ test('an entry shows every field, reveals on demand and hides after 30 seconds o
 
   // AC3: hidden again after 30 seconds.
   await page.getByRole('button', { name: 'Reveal' }).click();
-  await page.clock.fastForward(29_000);
+  // runFor fires every timer on the way, as an awake device would; a fastForward jump past the
+  // last 5-second beat looks like a 30-second sleep and locks the vault (TLP-017).
+  await page.clock.runFor(29_000);
   await expect(password).toHaveText('Fake-Mail-Secret-1');
-  await page.clock.fastForward(1_000);
+  await page.clock.runFor(1_000);
   await expect(password).toHaveText(DOTS);
   expect(await revealed(), 'password in the page after 30 seconds').toBe(false);
 
