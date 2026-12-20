@@ -43,7 +43,7 @@ export function ForgotPassword({
   /** TLP-039: the authenticator is lost too; resolves to when the wait ends. */
   onRequestWait?: () => Promise<string>;
   /** TLP-042: the recovery key is lost too; the authenticator code is '' when it is lost. */
-  onStartOver?: (email: string, code: string, mfaCode: string) => Promise<StartOverResult>;
+  onStartOver?: (email: string, code: string) => Promise<StartOverResult>;
   onComplete: (password: string) => Promise<void>;
   onBack: () => void;
 }) {
@@ -106,12 +106,11 @@ export function ForgotPassword({
       case 'startOver':
         if (!onStartOver || !understood) return;
         if (code.length !== 6) return setError('Enter the 6-digit code from the email.');
-        if (mfa !== '' && mfa.length !== 6) return setError('Enter the 6-digit code from your authenticator app, or leave it empty.');
-        return void run(mfa ? 'Deleting your entries…' : 'Requesting a reset…', async () => {
-          const res = await onStartOver(email.trim(), code, mfa);
+        return void run('Requesting a reset…', async () => {
+          const res = await onStartOver(email.trim(), code);
           if ('completesAt' in res) setWaitUntil(res.completesAt);
           else setStep('password');
-        }).finally(() => setMfa(''));
+        });
       case 'password':
         if (!rules.allMet || password !== confirm) return;
         return void run('Checking known data breaches…', async () => {
@@ -266,19 +265,9 @@ export function ForgotPassword({
               I understand every entry will be deleted for good and cannot be recovered
             </label>
             {digits(code, setCode, 'Code from the email', 'email-code')}
-            <Field label="Code from your authenticator app (optional)">
-              <input
-                value={mfa}
-                name="mfa-code"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                onChange={(e) => setMfa(e.target.value.replace(/\D/g, ''))}
-              />
-            </Field>
             <p className="muted small">
-              With the code the entries are deleted now. If you lost your authenticator too, leave it empty: the reset then waits 72
-              hours and can be cancelled from the email we send.
+              For your safety the reset waits 72 hours, and can be cancelled from the email we send. Once it has run, come back here
+              with a new email code to set a new master password.
             </p>
             <ErrorText>{error}</ErrorText>
             {button('Delete everything and start over', !understood)}

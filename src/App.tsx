@@ -516,31 +516,22 @@ export function App() {
   };
 
   /**
-   * TLP-042 (TPASS-234): the recovery key is lost too. With the authenticator code every entry
-   * is deleted now; without it the reset waits 72 hours. After the wait the email code alone
-   * goes on to the new master password.
+   * TLP-042 (TPASS-234): the recovery key is lost too. The reset always waits 72 hours, also
+   * when the authenticator is still at hand (Mohamed, 2026-12-20): proving an authenticator
+   * code would replace the password at Cognito before the owner could cancel. After the wait
+   * the email code alone goes on to the new master password.
    */
-  const forgotStartOver = async (mail: string, code: string, mfaCode: string): Promise<StartOverResult> => {
+  const forgotStartOver = async (mail: string, code: string): Promise<StartOverResult> => {
     let res: Awaited<ReturnType<typeof api.recoveryStartOver>>;
-    // With the authenticator the account is emptied now and every sign-in ends, other tabs'
-    // in this browser too: they step aside (handover) until the login that follows has its
-    // session, as for a recovery (afterSignIn releases them).
-    if (mfaCode) {
-      replacingSignIn.current = true;
-      recoveryHandover.current = true;
-      announceHandover('handover');
-    }
     try {
-      res = await api.recoveryStartOver({ email: mail, code, ...(mfaCode ? { mfaCode } : {}) });
+      res = await api.recoveryStartOver({ email: mail, code });
     } catch (err) {
-      releaseRecoveryHandover();
       if (err instanceof ApiError) {
         if (err.code === 'invalid_code') throw new Error('That code is not right. Check the email and try again.');
         if (err.code === 'code_expired') throw new Error('That code has expired. Go back to log in and start again.');
         if (err.code === 'code_locked') throw new Error('Too many wrong codes. Go back to log in and start again.');
-        if (err.code === 'invalid_mfa_code') throw new Error('That authenticator code did not work. Wait for the next one and try again.');
-        if (err.code === 'mfa_locked') throw new Error('Too many wrong authenticator codes. Leave the code empty to reset with a 72-hour wait.');
-        if (err.code === 'no_mfa_device') throw new Error('This account has no authenticator set up. Leave the code empty to reset with a 72-hour wait.');
+        if (err.code === 'start_over_in_progress') throw new Error('The reset is still deleting your entries. Try again in a minute.');
+        if (err.code === 'change_in_progress') throw new Error('A master password change is still running. Try again in a few minutes.');
         if (err.code === 'reset_pending') {
           const at = (err.body as { completesAt?: string } | undefined)?.completesAt;
           throw new Error(at ? `A reset is already waiting. It completes on ${resetTime(at)}.` : 'A reset is already waiting.');
@@ -552,7 +543,6 @@ export function App() {
       forgot.current = { email: mail, token: res.recoveryToken, startOver: true };
       return { done: true };
     }
-    releaseRecoveryHandover();
     return { completesAt: res.completesAt ?? '' };
   };
 
@@ -1452,7 +1442,7 @@ export function App() {
           onStartOver={forgotStartOver}
           onComplete={forgotComplete}
           onBack={() => {
-            // An immediate start-over has ended every sign-in: the other tabs stop waiting.
+            // A recovery's login may have asked the other tabs to wait: they stop waiting.
             releaseRecoveryHandover();
             forgot.current = null;
             setScreen({ name: 'login' });

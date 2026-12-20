@@ -48,10 +48,9 @@ describe('Start over (TLP-042)', () => {
     expect(go.disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: /deleted for good and cannot be recovered/ }));
     expect(go.disabled).toBe(false);
-    type('input[name=mfa-code]', '654321');
     click('Delete everything and start over');
     await screen.findByLabelText('New master password');
-    expect(p.onStartOver).toHaveBeenCalledWith(EMAIL, '123456', '654321');
+    expect(p.onStartOver).toHaveBeenCalledWith(EMAIL, '123456');
     const steps = within(screen.getByRole('list', { name: 'Steps' })).getAllByRole('listitem').map((li) => li.textContent);
     expect(steps).toEqual(['1. Email', '2. Start over', '3. New password']);
 
@@ -61,28 +60,28 @@ describe('Start over (TLP-042)', () => {
     await vi.waitFor(() => expect(p.onComplete).toHaveBeenCalledWith(NEXT));
   });
 
-  it('without the authenticator code shows the 72-hour wait and how to cancel', async () => {
+  it('always shows the 72-hour wait and how to cancel, with no authenticator code to skip it', async () => {
     const onStartOver = vi.fn(async () => ({ completesAt: '2026-12-22T10:00:00Z' }));
     renderFlow(onStartOver);
     await toStartOver();
+    expect(document.querySelector('input[name=mfa-code]')).toBeNull();
+    expect(screen.getByText(/the reset waits 72 hours/)).toBeTruthy();
     type('input[name=email-code]', '123456');
     fireEvent.click(screen.getByRole('checkbox'));
     click('Delete everything and start over');
     await screen.findByText('Reset requested');
-    expect(onStartOver).toHaveBeenCalledWith(EMAIL, '123456', '');
+    expect(onStartOver).toHaveBeenCalledWith(EMAIL, '123456');
     expect(screen.getByRole('status').textContent).toMatch(/every entry is deleted for good/);
     expect(screen.getByText(/cancel it with the link in the email/)).toBeTruthy();
   });
 
   it('keeps the step and shows the error when the request fails', async () => {
-    renderFlow(vi.fn(async () => Promise.reject(new Error('That authenticator code did not work.'))));
+    renderFlow(vi.fn(async () => Promise.reject(new Error('That code is not right. Check the email and try again.'))));
     await toStartOver();
     type('input[name=email-code]', '123456');
     fireEvent.click(screen.getByRole('checkbox'));
-    type('input[name=mfa-code]', '000000');
     click('Delete everything and start over');
-    await screen.findByText('That authenticator code did not work.');
+    await screen.findByText('That code is not right. Check the email and try again.');
     expect(screen.getByRole('region', { name: 'Permanent deletion warning' })).toBeTruthy();
-    expect((document.querySelector('input[name=mfa-code]') as HTMLInputElement).value).toBe('');
   });
 });

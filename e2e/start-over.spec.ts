@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import {
-  confirmRecoveryWords, inboxNotices, logIn, master, readTotpKey, signUpToVault, stubBreachCheck, totpCode, turnOnTwoStep,
+  confirmRecoveryWords, inboxNotices, logIn, master, readTotpKey, signUpToVault, stubBreachCheck, turnOnTwoStep,
 } from './helpers';
 import { codeTimes, currentCode, emailCode, openForgot } from './recovery-flow';
 import { captureApiSession, fakeEntries, seedEntries, vaultKeyFor } from './seed';
@@ -8,15 +8,13 @@ import { accountLeftovers, tableName } from './table';
 
 // TPASS-235 (TLP-042): master password and recovery key both lost. From 'Forgot master
 // password', 'I don't have my recovery key' warns that every entry is deleted for good; the
-// email code and the authenticator code reset the account at once, and without the
-// authenticator the reset waits (dev RESET_WAIT=2m, offline 20 s) with alerts and a one-click
-// cancel. Afterwards a new master password, authenticator and recovery key open an empty
+// reset always waits (72 hours; dev RESET_WAIT=2m, offline 20 s) with alerts and a one-click
+// cancel, also when the authenticator is at hand (Mohamed, 2026-12-20). Afterwards a new master password, authenticator and recovery key open an empty
 // vault, and an email confirms it. Fake data only; offline and on dev (TLPASS_E2E_URL).
 
 const offline = !process.env.TLPASS_E2E_URL;
 const PAST_WAIT_MS = offline ? 25_000 : 135_000;
 const NEW_MASTER = 'Purple-Lantern-Orbit-77';
-const DONE = 'Your TLPass account was reset';
 const REQUESTED = 'A reset of your TLPass account that deletes every entry was requested';
 const READY = 'Your TLPass account was reset: set it up again';
 
@@ -67,34 +65,17 @@ function checkTable(userId: string, email: string, label: string) {
   expect(left.userItems, `${label}: records under the user`).toBeLessThan(6);
 }
 
-test('email code and authenticator code start over at once: entries gone, new password, MFA and key', async ({ page }) => {
-  test.setTimeout(offline ? 240_000 : 480_000);
-  await stubBreachCheck(page);
-  const { email, key, userId } = await accountWithEntries(page);
-  const at = codeTimes();
-
-  // Story AC1-AC2: the choice and the permanent-deletion warning.
-  await toStartOver(page, email);
-  await page.screenshot({ path: test.info().outputPath('start-over-warning.png') });
-
-  // Story AC3: with the authenticator code the reset runs at once.
-  await page.locator('input[name=mfa-code]').fill(totpCode(key, await at()));
-  await page.getByRole('button', { name: 'Delete everything and start over' }).click();
-  await expect(page.locator('input[name=next]')).toBeVisible({ timeout: 30_000 });
-  checkTable(userId, email, 'after the reset');
-
-  // Story AC5-AC6: a fresh setup, an empty vault and the confirmation email.
-  await setUpAgain(page, key);
-  await expect.poll(() => inboxNotices(page, email), { timeout: 30_000 }).toContainEqual(expect.stringContaining(DONE));
-});
-
-test('without the authenticator the reset waits, with alerts, then the email code finishes it', async ({ page, browser }) => {
+test('the reset waits, with alerts, then the email code finishes it', async ({ page, browser }) => {
   test.setTimeout(offline ? 360_000 : 720_000);
   await stubBreachCheck(page);
   const { email, key, userId } = await accountWithEntries(page);
   const at = codeTimes();
 
+  // Story AC1-AC2: the choice and the permanent-deletion warning, with no authenticator
+  // code to skip the wait.
   await toStartOver(page, email);
+  await expect(page.locator('input[name=mfa-code]')).toHaveCount(0);
+  await page.screenshot({ path: test.info().outputPath('start-over-warning.png') });
   await page.getByRole('button', { name: 'Delete everything and start over' }).click();
   await expect(page.getByRole('heading', { name: 'Reset requested' })).toBeVisible({ timeout: 30_000 });
 
@@ -151,25 +132,3 @@ async function otherBrowser(browser: Browser, page: Page, email: string, key: st
   await expect(other.locator('.nav', { hasText: 'All entries' })).toBeVisible({ timeout: 30_000 });
   return { context, other };
 }
-
-// Codex (web #54): leaving the new-password step after an immediate start-over (Back to log in)
-// releases the other tabs of this browser, which then stop waiting for a new sign-in.
-test('leaving the new-password step releases the other tabs', async ({ context }) => {
-  test.setTimeout(offline ? 180_000 : 420_000);
-  const page = await context.newPage();
-  await stubBreachCheck(page);
-  const { email, key } = await signUpToVault(page);
-  const at = codeTimes();
-
-  const other = await context.newPage();
-  await stubBreachCheck(other);
-  await toStartOver(other, email);
-  await other.locator('input[name=mfa-code]').fill(totpCode(key, await at()));
-  await other.getByRole('button', { name: 'Delete everything and start over' }).click();
-  await expect(other.locator('input[name=next]')).toBeVisible({ timeout: 30_000 });
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  await expect(page.getByText('Your sign-in is being renewed in another tab…')).toBeVisible({ timeout: 10_000 });
-
-  await other.getByRole('button', { name: 'Back to log in' }).click();
-  await expect(page.getByText('Your sign-in is being renewed in another tab…')).toHaveCount(0, { timeout: 15_000 });
-});

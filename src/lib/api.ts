@@ -185,7 +185,7 @@ export const api = {
    * without it the reset waits 72 hours (202 completesAt, 409 reset_pending). Once that wait is
    * over and the account was emptied, the email code alone gives the token.
    */
-  recoveryStartOver: (body: { email: string; code: string; mfaCode?: string }) =>
+  recoveryStartOver: (body: { email: string; code: string }) =>
     request<{ recoveryToken?: string; completesAt?: string }>('POST', '/recovery/start-over', body, false),
   /** TLP-008: cancels the pending reset from a signed-in device. 404 nothing_pending. */
   cancelPendingReset: () => request<void>('DELETE', '/profile/pending-reset'),
