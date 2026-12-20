@@ -205,17 +205,23 @@ export const api = {
   /** Auto-lock period and lock-on-sleep (TLP-015, TLP-017); other devices read them at their next unlock. */
   updateSettings: (settings: Profile['settings']) => request<Profile['settings']>('PUT', '/profile/settings', settings),
 
-  /** Every item, following nextToken page by page (TPASS-186). */
-  listItems: async () => {
+  /**
+   * Every item, following nextToken page by page (TPASS-186). The list also carries the cursor
+   * the last page ends with (TLP-033): the since for the first sync poll, taken by the server
+   * before the first page. An older API sends none.
+   */
+  listItems: async (): Promise<StoredItem[] & { cursor?: string }> => {
     const all: StoredItem[] = [];
     let token: string | undefined;
+    let cursor: string | undefined;
     do {
       const query = token ? `?nextToken=${encodeURIComponent(token)}` : '';
-      const page = await request<{ items: StoredItem[]; nextToken?: string }>('GET', `/items${query}`);
+      const page = await request<{ items: StoredItem[]; nextToken?: string; cursor?: string }>('GET', `/items${query}`);
       all.push(...page.items);
       token = page.nextToken;
+      cursor = page.cursor;
     } while (token);
-    return all;
+    return Object.assign(all, { cursor });
   },
   /**
    * Entries changed strictly after a server sync cursor, Trash included (TLP-033 sync), every
