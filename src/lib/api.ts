@@ -154,10 +154,16 @@ export const api = {
    * Entries changed strictly after a server sync cursor, Trash included (TLP-033 sync), every
    * page, and the cursor for the next poll. An API without cursors keeps since.
    */
-  listChangedItems: async (since: string): Promise<{ items: StoredItem[]; cursor: string }> => {
+  /**
+   * Every change after since, page by page. Once signal is aborted (the vault locked or the tab
+   * was hidden) no further page is asked for: it throws an AbortError, so the caller keeps its
+   * cursor and the next poll asks again from there.
+   */
+  listChangedItems: async (since: string, signal?: AbortSignal): Promise<{ items: StoredItem[]; cursor: string }> => {
     const items: StoredItem[] = [];
     let token: string | undefined;
     for (;;) {
+      signal?.throwIfAborted();
       const query = `since=${encodeURIComponent(since)}${token ? `&nextToken=${encodeURIComponent(token)}` : ''}`;
       const page = await request<{ items: StoredItem[]; nextToken?: string; cursor?: string }>('GET', `/items?${query}`);
       items.push(...page.items);
