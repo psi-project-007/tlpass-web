@@ -211,7 +211,10 @@ export function App() {
     const items = await api.listItems();
     const { entries } = await decryptAll(key, userId.current, items);
     vaultStore.setEntries(key, (now) => mergeFullRead(before, now, entries, deletedForGood(key)));
-    syncCursor.current = cursorAfterLoad(items);
+    // The server's cursor was taken before the first page, so an edit saved on another device to
+    // a page already read comes with the first poll. Without one (an older API), the newest change
+    // read less the settle window.
+    syncCursor.current = items.cursor ?? cursorAfterLoad(items);
   }, []);
 
   /**
