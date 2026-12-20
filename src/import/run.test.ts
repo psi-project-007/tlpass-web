@@ -97,4 +97,31 @@ describe('runImport', () => {
     expect((err as ImportStoppedError).saved).toBe(20);
     expect(rows).toHaveLength(0);
   });
+
+  // Codex (web #39): the rows go at the lock itself, while the batch's request is still pending.
+  it('drops every row, the batch on its way included, as soon as the vault locks', async () => {
+    const rows = entries(11);
+    const locked = new AbortController();
+    let sentBatch: unknown[] = [];
+    let answer!: () => void;
+    const run = runImport(
+      rows,
+      (b) => {
+        sentBatch = b;
+        return new Promise<void>((r) => (answer = r)); // the request is on its way
+      },
+      () => undefined,
+      async () => undefined,
+      () => 0,
+      locked.signal,
+    ).catch((e: unknown) => e);
+    await Promise.resolve();
+    expect(sentBatch).toHaveLength(10);
+    locked.abort(new Error('locked'));
+    expect(rows).toHaveLength(0);
+    expect(sentBatch).toHaveLength(0);
+    answer();
+    const err = await run;
+    expect((err as ImportStoppedError).saved).toBe(10);
+  });
 });

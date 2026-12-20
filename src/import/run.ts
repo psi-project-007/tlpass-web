@@ -52,25 +52,40 @@ export async function runImport(
 ): Promise<number> {
   const started = now();
   let saved = 0;
+  let batch: EntryData[] = [];
+  // On lock the rows are dropped at once, the batch on its way included, without waiting for
+  // its request to finish: what was sent is already ciphertext.
+  const drop = () => {
+    entries.length = 0;
+    batch.length = 0;
+  };
+  signal?.addEventListener('abort', drop, { once: true });
   const stopIfLocked = () => {
     if (!signal?.aborted) return;
-    entries.length = 0;
+    drop();
     throw new ImportStoppedError(saved, signal.reason);
   };
-  while (saved < entries.length) {
-    const due = started + (saved * 1000) / PER_SECOND;
-    if (due > now()) await wait(due - now(), signal);
+  try {
     stopIfLocked();
-    const batch = entries.slice(saved, saved + BATCH_SIZE);
-    try {
-      await saveBatch(batch);
-    } catch (err) {
+    while (saved < entries.length) {
+      const due = started + (saved * 1000) / PER_SECOND;
+      if (due > now()) await wait(due - now(), signal);
       stopIfLocked();
-      throw new ImportStoppedError(saved, err);
+      batch = entries.slice(saved, saved + BATCH_SIZE);
+      const size = batch.length;
+      try {
+        await saveBatch(batch);
+      } catch (err) {
+        stopIfLocked();
+        throw new ImportStoppedError(saved, err);
+      }
+      saved += size;
+      stopIfLocked();
+      onProgress(saved);
     }
-    saved += batch.length;
-    stopIfLocked();
-    onProgress(saved);
+    return saved;
+  } finally {
+    signal?.removeEventListener('abort', drop);
+    batch = [];
   }
-  return saved;
 }
