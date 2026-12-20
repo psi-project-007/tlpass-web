@@ -39,6 +39,11 @@ export function createCopier(env: () => ClipboardEnv = browser) {
   let timer: number | undefined;
   let fingerprint: string | undefined;
   let generation = 0;
+  /** True while no copy started after this call: a clear already running never empties a newer copy. */
+  const current = () => {
+    const at = generation;
+    return () => generation === at;
+  };
   const stop = () => {
     if (timer !== undefined) env().clearTimeout(timer);
     timer = undefined;
@@ -58,7 +63,7 @@ export function createCopier(env: () => ClipboardEnv = browser) {
       timer = e.setTimeout(() => {
         timer = undefined;
         fingerprint = undefined;
-        void clear(e, print);
+        void clear(e, print, current());
       }, CLIPBOARD_CLEAR_MS);
     },
     cancel() {
@@ -72,13 +77,17 @@ export function createCopier(env: () => ClipboardEnv = browser) {
       stop();
       const print = fingerprint;
       fingerprint = undefined;
-      if (print) void clear(env(), print);
+      if (print) void clear(env(), print, current());
     },
   };
 }
 
-/** Empties the clipboard only when it can be read back and still holds the copied value. */
-async function clear(e: ClipboardEnv, print: string) {
+/**
+ * Empties the clipboard only when it can be read back and still holds the copied value, and no
+ * newer copy started while it was reading: that copy's text (a username, say) stays, even if the
+ * read came back with the older password.
+ */
+async function clear(e: ClipboardEnv, print: string, stillCurrent: () => boolean) {
   if (!e.hasFocus() || !e.readText) return;
   let same: boolean;
   try {
@@ -87,6 +96,6 @@ async function clear(e: ClipboardEnv, print: string) {
     // Reading was denied: the clipboard may hold something else now, so leave it alone.
     return;
   }
-  if (!same) return;
+  if (!same || !stillCurrent()) return;
   await e.writeText('').catch(() => undefined);
 }
