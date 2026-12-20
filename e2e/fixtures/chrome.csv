@@ -1,0 +1,3 @@
+name,url,username,password,note
+Fake Chrome Mail,https://mail.chrome-fake.example.test/login,chrome.user@example.test,Fake-Chrome-Pass-101!,Fake chrome note
+Fake Chrome Shop,https://shop.chrome-fake.example.test,chrome.user@example.test,Fake-Chrome-Pass-102!,
