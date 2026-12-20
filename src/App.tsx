@@ -8,6 +8,7 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
+import { editBase, touchDebouncer, touchLastUsed } from './vault/save';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
@@ -15,6 +16,8 @@ import { Vault, type VaultActions } from './screens/Vault';
 import { ImportScreen } from './vault/Import';
 import { ImportStoppedError, runImport } from './import/run';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
+import { useSleepLock } from './vault/sleepLock';
+import { announceUnlock, listenToTabs, requestKey } from './vault/tabs';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
 
@@ -154,9 +157,15 @@ export function App() {
     vaultStore.setEntries(key, () => entries);
   }, []);
 
+  /**
+   * Shows the vault once its entries are loaded. A lock that arrives during the load (another
+   * tab, the button, idle or sleep) wins: the locked screen stays, as for a shared unlock.
+   */
   const openVault = useCallback(async () => {
+    const key = vaultStore.key;
     setScreen({ name: 'busy', label: 'Decrypting your vault…' });
     await loadEntries();
+    if (!key || vaultStore.key !== key) return;
     setScreen({ name: 'vault' });
   }, [loadEntries]);
 
@@ -266,12 +275,40 @@ export function App() {
    * vault views, and show /unlock in place of /vault. The session stays, so unlock needs only
    * the master password. Other tabs hear about it on the tlpass channel.
    */
-  const lock = useCallback(() => {
-    wrappingKey.current = null;
-    vaultStore.lock();
-    setScreen({ name: 'locked' }, { replace: true });
-    announceLock();
-  }, [setScreen]);
+  const lockTab = useCallback(
+    (announce: boolean) => {
+      wrappingKey.current = null;
+      vaultStore.lock();
+      setScreen({ name: 'locked' }, { replace: true });
+      if (announce) announceLock();
+    },
+    [setScreen],
+  );
+  const lock = useCallback(() => lockTab(true), [lockTab]);
+
+  /**
+   * TLP-019: opens this tab with a key another tab shared. The profile is fetched and applied
+   * first, like a password unlock, so this tab uses the account's settings. A lock that arrives
+   * while it loads wins (the key is no longer this one), and a failure locks properly, dropping
+   * the key, so this tab neither answers key requests nor ignores the next shared unlock.
+   */
+  const openSharedKey = useCallback(
+    async (key: CryptoKey) => {
+      vaultStore.open(key);
+      setScreen({ name: 'busy', label: 'Decrypting your vault…' });
+      try {
+        const profile = await api.getProfile();
+        if (vaultStore.key !== key) return;
+        applyProfile(profile);
+        await loadEntries();
+        if (vaultStore.key !== key) return;
+        setScreen({ name: 'vault' });
+      } catch {
+        if (vaultStore.key === key) lockTab(false);
+      }
+    },
+    [setScreen, applyProfile, loadEntries, lockTab],
+  );
 
   /**
    * Logout (TLP-006): drop the keys and entries, end the sign-in (RevokeToken, DELETE
@@ -311,6 +348,13 @@ export function App() {
       if (mail && sub) {
         userId.current = sub;
         setEmail(mail);
+        // Another tab that is unlocked shares its key (TLP-019); else the unlock screen.
+        const key = await requestKey(sub);
+        if (!current) return;
+        if (key) {
+          await openSharedKey(key);
+          return;
+        }
         setScreen({ name: 'locked' }, { replace: true });
       } else {
         setScreen(PUBLIC[startPath] ?? { name: 'login' }, { replace: true });
@@ -319,7 +363,25 @@ export function App() {
     return () => {
       current = false;
     };
-  }, [setScreen, resumable, startPath]);
+  }, [setScreen, resumable, startPath, openSharedKey]);
+
+  // TLP-019: another tab's lock locks this one; its unlock opens this one with the same key;
+  // a new tab's key request is answered while this one is unlocked. Nothing is announced back.
+  const screenNameRef = useRef(screen.name);
+  screenNameRef.current = screen.name;
+  useEffect(
+    () =>
+      listenToTabs({
+        userId: () => userId.current,
+        key: () => vaultStore.key,
+        onLock: () => lockTab(false),
+        onUnlock: (key) => {
+          if (screenNameRef.current !== 'locked') return;
+          void openSharedKey(key);
+        },
+      }),
+    [lockTab, openSharedKey],
+  );
 
   // Another tab logged out: this one ends its own sign-in too, without announcing it again.
   useEffect(() => onLogoutElsewhere(() => void logout(false)), [logout]);
@@ -348,6 +410,7 @@ export function App() {
     // Settings changed on another device apply from this unlock on (TLP-015). The unlock itself
     // used the profile in memory; a failed refresh keeps the settings this tab already has.
     void api.getProfile().then(applyProfile, () => undefined);
+    if (vaultStore.key) announceUnlock(userId.current, vaultStore.key);
     try {
       await openVault();
     } catch {
@@ -437,6 +500,8 @@ export function App() {
     const sent = new Set(ids);
     return (await readVault()).filter((e) => sent.has(e.id)).length;
   };
+  const shouldTouch = useRef(touchDebouncer());
+  const pendingTouch = useRef(new Map<string, Promise<void>>());
 
   const conflictAware = async (fn: () => Promise<void>) => {
     try {
@@ -467,9 +532,14 @@ export function App() {
   const actions: VaultActions = {
     add: (data) => conflictAware(() => save(crypto.randomUUID(), data)),
     update: (entry, data) =>
-      conflictAware(() =>
-        save(entry.id, data, entry.version, data.password === entry.password ? entry.lastChangedAt : undefined),
-      ),
+      conflictAware(async () => {
+        // A 'last used' save from a copy in this tab is not a conflict with this edit.
+        await pendingTouch.current.get(entry.id);
+        const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id);
+        const { version, lastUsedAt } = editBase(entry, latest);
+        const withUse = lastUsedAt ? { ...data, lastUsedAt } : data;
+        await save(entry.id, withUse, version, data.password === entry.password ? entry.lastChangedAt : undefined);
+      }),
     trash: (entry) => conflictAware(() => replace(api.trashItem(entry.id))),
     restore: (entry) => conflictAware(() => replace(api.restoreItem(entry.id))),
     remove: (entry) =>
@@ -483,6 +553,17 @@ export function App() {
         vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => !e.deletedAt));
       }),
     reload: loadEntries,
+    used: (entry) => {
+      const key = vaultStore.key;
+      if (!key || !shouldTouch.current(entry.id)) return;
+      // In the background and silent: a failure only means 'last used' is not updated.
+      const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id) ?? entry;
+      const touch = touchLastUsed({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, latest)
+        .then((saved) => vaultStore.setEntries(key, (all) => all.map((e) => (e.id === saved.id ? saved : e))))
+        .catch(() => undefined)
+        .finally(() => pendingTouch.current.delete(entry.id));
+      pendingTouch.current.set(entry.id, touch);
+    },
     lock,
     openSettings: () => setScreen({ name: 'settings' }),
     openImport: () => setScreen({ name: 'import' }),
@@ -504,6 +585,8 @@ export function App() {
   const unlocked = screen.name === 'vault' || screen.name === 'settings' || screen.name === 'import';
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
+  // TLP-017: lock after the device sleeps or the tab stays hidden for 15 minutes; on by default.
+  useSleepLock(unlocked && (settings?.lockOnSleep ?? true), lock);
 
   /** Saves through PUT /profile/settings, then uses the stored value in this tab at once. */
   const saveSettings = async (next: Profile['settings']) => {
