@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { freshEmail, logIn, master, signUpToVault, stubBreachCheck } from './helpers';
 
-// TLP-015 auto-lock (TPASS-168). Time is moved with Playwright's clock, never waited for.
+// TLP-015 auto-lock (TPASS-168). Time is moved with Playwright's clock, never waited for. runFor runs
+// every timer on the way (an idle, awake device); a fastForward jump would look like sleep (TLP-017).
 // Runs against the offline build in CI and against dev with TLPASS_E2E_URL.
 
 const MIN = 60_000;
@@ -35,24 +36,24 @@ test('with the default 5 minutes, a warning shows first, a key press resets the 
   await signUpToVault(page);
 
   // 4 min 25 s idle: no warning yet.
-  await page.clock.fastForward(4 * MIN + 25_000);
+  await page.clock.runFor(4 * MIN + 25_000);
   await expect(vaultHeading(page)).toBeVisible();
   await expect(warning(page)).toHaveCount(0);
 
   // 4 min 31 s idle: the warning counts down the last 30 seconds.
-  await page.clock.fastForward(6_000);
+  await page.clock.runFor(6_000);
   await expect(warning(page)).toBeVisible();
   await expect(warning(page)).toContainText(/locks in \d+ seconds/);
 
   // A key press resets the timer and hides the warning.
   await page.keyboard.press('Shift');
   await expect(warning(page)).toHaveCount(0);
-  await page.clock.fastForward(4 * MIN);
+  await page.clock.runFor(4 * MIN);
   await expect(vaultHeading(page)).toBeVisible();
   await expect(warning(page)).toHaveCount(0);
 
   // 5 minutes after the key press, the vault is locked.
-  await page.clock.fastForward(MIN + 1_000);
+  await page.clock.runFor(MIN + 1_000);
   await expect(lockedHeading(page)).toBeVisible();
   await expect(page).toHaveURL(/\/unlock$/);
 });
@@ -66,21 +67,21 @@ test('activity in one tab keeps the other tab unlocked', async ({ context }) => 
   await logIn(second, account.email, account.key);
   await expect(vaultHeading(second)).toBeVisible({ timeout: 30_000 });
 
-  await context.clock.fastForward(3 * MIN);
+  await context.clock.runFor(3 * MIN);
   // Activity in the first tab only, seen by the second tab.
   const seen = await listenForActivity(second);
   await first.keyboard.press('Shift');
   await seen();
 
   // 3 more minutes: 6 minutes since the second tab was used, but only 3 since the first.
-  await context.clock.fastForward(3 * MIN);
+  await context.clock.runFor(3 * MIN);
   for (const page of [first, second]) {
     await expect(vaultHeading(page)).toBeVisible();
     await expect(warning(page)).toHaveCount(0);
   }
 
   // 5 minutes after the last activity in any tab, both tabs lock.
-  await context.clock.fastForward(2 * MIN + 1_000);
+  await context.clock.runFor(2 * MIN + 1_000);
   for (const page of [first, second]) await expect(lockedHeading(page)).toBeVisible();
 });
 
@@ -124,12 +125,12 @@ test('a new period saved on one device applies on another after its next unlock'
     await expect(b.getByRole('combobox', { name: /Lock after inactivity/ })).toHaveValue('15');
 
     // 6 idle minutes: still unlocked, which 5 minutes would not allow.
-    await b.clock.fastForward(6 * MIN);
+    await b.clock.runFor(6 * MIN);
     await expect(b).toHaveURL(/\/settings$/);
     await expect(warning(b)).toHaveCount(0);
 
     // At 15 minutes it locks.
-    await b.clock.fastForward(9 * MIN + 1_000);
+    await b.clock.runFor(9 * MIN + 1_000);
     await expect(lockedHeading(b)).toBeVisible();
   } finally {
     await one.close();
