@@ -23,6 +23,8 @@ import { MasterPasswordChange } from './screens/MasterPasswordChange';
 import { VaultLayout } from './vault/Layout';
 import { Unlock, type UnlockResult } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
+import { ImportScreen } from './vault/Import';
+import { ImportStoppedError, runImport } from './import/run';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { useSleepLock } from './vault/sleepLock';
 import { SessionsScreen } from './vault/Sessions';
@@ -46,7 +48,8 @@ type Screen =
   | { name: 'vault' }
   | { name: 'settings' }
   | { name: 'sessions' }
-  | { name: 'masterPassword' };
+  | { name: 'masterPassword' }
+  | { name: 'import' };
 
 /**
  * The one login message (TLP-004): a wrong email, password or code, a throttled /prelogin or a
@@ -109,6 +112,7 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   settings: '/settings',
   sessions: '/settings/sessions',
   masterPassword: '/settings/master-password',
+  import: '/import',
 };
 
 /** Screens that need no state, so they open straight from their URL. */
@@ -663,6 +667,79 @@ export function App() {
     vaultStore.setEntries(key, (all) => mergeChanges(all, [entry], [], deletedForGood(key)));
   };
 
+  /**
+   * CSV import (TLP-031): each batch is encrypted here and saved with one POST /items call.
+   * Imported entries go to Other with priority low, and their last-changed date is today.
+   * When a batch fails, the vault is read again and the imported ids that are really stored
+   * are counted (a batch can stop part way, or its answer can be lost), so the count is right
+   * and a re-run offers exactly those entries as duplicates (TPASS-210).
+   */
+  const importEntries = async (entries: EntryData[], onProgress: (saved: number) => void) => {
+    const key = vaultStore.key!;
+    const sent = new Set<string>();
+    // A lock (button, shortcut, idle, sleep or another tab) stops the import: no new batch, and
+    // the rows not yet saved are dropped (TLP-014). Saved batches stay for duplicate detection.
+    const locked = new AbortController();
+    const unsubscribe = vaultStore.subscribe(() => {
+      if (vaultStore.key !== key) locked.abort(new Error('locked'));
+    });
+    const addStored = async (items: StoredItem[]) => {
+      if (locked.signal.aborted) return;
+      const added = await Promise.all(items.map((item) => decryptItem(key, userId.current, item)));
+      vaultStore.setEntries(key, (all) => [...all.filter((e) => !added.some((a) => a.id === e.id)), ...added]);
+    };
+    try {
+      return await runImport(
+        entries,
+        async (batch) => {
+          locked.signal.throwIfAborted();
+          const records = await Promise.all(batch.map((data) => toRecord(key, userId.current, crypto.randomUUID(), data)));
+          locked.signal.throwIfAborted();
+          records.forEach((r) => sent.add(r.id));
+          try {
+            await addStored((await api.createItems(records)).items);
+          } catch (err) {
+            const partial = (err instanceof ApiError && (err.body as { items?: StoredItem[] } | undefined)?.items) || [];
+            await addStored(partial);
+            throw err;
+          }
+        },
+        onProgress,
+        undefined,
+        undefined,
+        locked.signal,
+      );
+    } catch (err) {
+      if (!(err instanceof ImportStoppedError)) throw err;
+      // Locked: nothing more is read or decrypted; the screen is gone with the vault.
+      if (locked.signal.aborted) throw err;
+      if (err.cause instanceof AuthError) {
+        await logout();
+        throw err;
+      }
+      const ids = [...sent];
+      // Without a fresh read of the vault the count is unknown, and the screen blocks a re-run.
+      const stored = await countStored(ids).catch(() => null);
+      throw new ImportStoppedError(stored, err.cause, ids);
+    } finally {
+      unsubscribe();
+    }
+  };
+
+  /** Reads the vault from the server into the cache and returns it; throws when it cannot. */
+  const readVault = async () => {
+    const key = vaultStore.key;
+    if (!key) throw new Error('locked');
+    const { entries } = await decryptAll(key, userId.current, await api.listItems());
+    vaultStore.setEntries(key, () => entries);
+    return entries;
+  };
+
+  /** Reads the vault again and counts which of these imported ids are stored. */
+  const countStored = async (ids: string[]) => {
+    const sent = new Set(ids);
+    return (await readVault()).filter((e) => sent.has(e.id)).length;
+  };
   const shouldTouch = useRef(touchDebouncer());
   const pendingTouch = useRef(new Map<string, Promise<void>>());
 
@@ -756,6 +833,7 @@ export function App() {
     },
     lock,
     openSettings: () => setScreen({ name: 'settings' }),
+    openImport: () => setScreen({ name: 'import' }),
     logout: () => void logout(),
   };
 
@@ -773,7 +851,7 @@ export function App() {
 
   // The master password form keeps the vault open behind it, so it auto-locks like the vault.
   const unlocked =
-    screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions' || screen.name === 'masterPassword';
+    screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions' || screen.name === 'masterPassword' || screen.name === 'import';
 
   /**
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
@@ -1050,6 +1128,21 @@ export function App() {
             />
           )}
           <Vault email={email} entries={entries} actions={actions} />
+          {idleWarning}
+        </>
+      );
+    case 'import':
+      return (
+        <>
+          <ImportScreen
+            email={email}
+            onReadVault={async () => (await readVault()).filter((e) => !e.deletedAt)}
+            onImport={importEntries}
+            onRecount={countStored}
+            onBack={() => setScreen({ name: 'vault' })}
+            onLock={lock}
+            onLogout={() => void logout()}
+          />
           {idleWarning}
         </>
       );
