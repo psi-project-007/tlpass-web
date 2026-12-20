@@ -1065,19 +1065,21 @@ export function App() {
    * a full load, and so does Refresh; they set the cursor. An empty vault polls from the epoch,
    * the same way. A 401 ends the sign-in.
    */
-  const syncNow = useCallback(async () => {
+  const syncNow = useCallback(async (signal?: AbortSignal) => {
     const key = vaultStore.key;
     if (!key) return;
     let items;
     try {
       if (!syncCursor.current) await loadEntries();
-      const changes = await api.listChangedItems(syncCursor.current);
+      // Lock or a hidden tab aborts signal: no further page is asked for, and the cursor stays.
+      const changes = await api.listChangedItems(syncCursor.current, signal);
       items = changes.items;
       if (vaultStore.key === key) syncCursor.current = changes.cursor;
     } catch (err) {
       if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
       throw err;
     }
+    if (signal?.aborted) return;
     // An entry deleted for good elsewhere comes as {id, gone} with nothing to decrypt.
     const gone = items.filter((it) => it.gone).map((it) => it.id);
     const live = items.filter((it) => !it.gone);
