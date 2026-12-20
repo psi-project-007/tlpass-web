@@ -24,6 +24,7 @@ import { VaultLayout } from './vault/Layout';
 import { Unlock, type UnlockResult } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
+import { useSleepLock } from './vault/sleepLock';
 import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling } from './vault/sync';
 import { SessionsScreen } from './vault/Sessions';
 import { newMasterSlot, openMasterSlot } from './vault/master';
@@ -830,6 +831,8 @@ export function App() {
   };
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lockOrReauth);
+  // TLP-017: lock after the device sleeps or the tab stays hidden for 15 minutes; on by default.
+  useSleepLock(unlocked && (settings?.lockOnSleep ?? true), lockOrReauth);
   /** Returns false when the sign-in could not go on and the page is logging out. */
   const freshSignIn = async (authHash: string, code: string): Promise<boolean> => {
     if (stepUp.current?.authHash !== authHash || !stepUp.current.step) {
