@@ -14,7 +14,7 @@ describe('api.listItems', () => {
     const pages: Record<string, unknown> = {
       '': { items: [item('a'), item('b')], nextToken: 'Yg' },
       Yg: { items: [item('c')], nextToken: 'Yw' },
-      Yw: { items: [] },
+      Yw: { items: [], cursor: '2026-12-20T11:59:55.000000Z' },
     };
     const fetchMock = vi.fn(async (url: string) => {
       const token = new URL(url).searchParams.get('nextToken') ?? '';
@@ -24,6 +24,8 @@ describe('api.listItems', () => {
     const { api } = await import('./api');
     const items = await api.listItems();
     expect(items.map((i) => i.id)).toEqual(['a', 'b', 'c']);
+    // The last page's cursor (web #40 review): the since for the first sync poll.
+    expect(items.cursor).toBe('2026-12-20T11:59:55.000000Z');
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       'https://api.example.test/items',
       'https://api.example.test/items?nextToken=Yg',
