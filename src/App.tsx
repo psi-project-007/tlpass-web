@@ -34,7 +34,7 @@ import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { useSleepLock } from './vault/sleepLock';
 import { SessionsScreen } from './vault/Sessions';
 import { newMasterSlot, openMasterSlot } from './vault/master';
-import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling, syncOnce } from './vault/sync';
+import { cursorAfterLoad, mergeChanges, mergeFullRead, replaceIfNewer, startPolling, syncOnce } from './vault/sync';
 import { announceUnlock, listenToTabs, requestKey } from './vault/tabs';
 import { SettingsScreen } from './vault/Settings';
 import { PendingChangeError, WrongPasswordError, vaultStore } from './vault/store';
@@ -244,9 +244,10 @@ export function App() {
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
     if (!key) return;
+    const before = vaultStore.getSnapshot().entries;
     const items = await api.listItems();
     const { entries } = await decryptAll(key, userId.current, items);
-    vaultStore.setEntries(key, () => entries);
+    vaultStore.setEntries(key, (now) => mergeFullRead(before, now, entries, deletedForGood(key)));
     syncCursor.current = cursorAfterLoad(items);
   }, []);
 
@@ -1004,9 +1005,11 @@ export function App() {
   const readVault = async () => {
     const key = vaultStore.key;
     if (!key) throw new Error('locked');
+    const before = vaultStore.getSnapshot().entries;
     const { entries } = await decryptAll(key, userId.current, await api.listItems());
-    vaultStore.setEntries(key, () => entries);
-    return entries;
+    // Merged, not replaced: a newer version a poll applied meanwhile stays (TLP-033).
+    vaultStore.setEntries(key, (now) => mergeFullRead(before, now, entries, deletedForGood(key)));
+    return vaultStore.key === key ? vaultStore.getSnapshot().entries : entries;
   };
 
   /** Reads the vault again and counts which of these imported ids are stored. */
