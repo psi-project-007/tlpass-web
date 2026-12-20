@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
-import { ApiError, api, setUnauthorizedHandler, type Profile } from './lib/api';
+import { ApiError, api, setUnauthorizedHandler, type Profile, type StoredItem } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLock, announceLogout, announceUnlocked, endSignIn, onLogoutElsewhere, onUnlockedElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
@@ -14,8 +14,8 @@ import { Unlock, type UnlockResult } from './screens/Unlock';
 import { Vault, type VaultActions } from './screens/Vault';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { useSleepLock } from './vault/sleepLock';
-import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling } from './vault/sync';
 import { SessionsScreen } from './vault/Sessions';
+import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling, syncOnce } from './vault/sync';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
 
@@ -539,7 +539,7 @@ export function App() {
     }
   };
 
-  const replace = async (stored: Promise<import('./lib/api').StoredItem>) => {
+  const replace = async (stored: Promise<StoredItem>) => {
     const item = await stored;
     const key = vaultStore.key!;
     const entry = await decryptItem(key, userId.current, item);
@@ -619,27 +619,29 @@ export function App() {
   const syncNow = useCallback(async (signal?: AbortSignal) => {
     const key = vaultStore.key;
     if (!key) return;
-    let items;
+    /** Merges one poll's changes; false when the vault locked (or changed key) meanwhile. */
+    const apply = async (items: StoredItem[]) => {
+      // An entry deleted for good elsewhere comes as {id, gone} with nothing to decrypt.
+      const gone = items.filter((it) => it.gone).map((it) => it.id);
+      const live = items.filter((it) => !it.gone);
+      const changed = (await Promise.all(live.map((it) => decryptItem(key, userId.current, it).catch(() => null)))).filter(
+        (e): e is NonNullable<typeof e> => e !== null,
+      );
+      if (vaultStore.key !== key) return false;
+      const ids = deletedForGood(key);
+      for (const id of gone) ids.set(id, Infinity);
+      vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
+      return true;
+    };
     try {
       if (!syncCursor.current) await loadEntries();
-      // Lock or a hidden tab aborts signal: no further page is asked for, and the cursor stays.
-      const changes = await api.listChangedItems(syncCursor.current, signal);
-      items = changes.items;
-      if (vaultStore.key === key) syncCursor.current = changes.cursor;
+      // Lock or a hidden tab aborts signal: no further page is asked for, and a poll abandoned
+      // on its way (even on its last page) applies nothing and leaves the cursor.
+      await syncOnce(syncCursor, api.listChangedItems, apply, signal);
     } catch (err) {
       if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
       throw err;
     }
-    if (signal?.aborted) return;
-    // An entry deleted for good elsewhere comes as {id, gone} with nothing to decrypt.
-    const gone = items.filter((it) => it.gone).map((it) => it.id);
-    const live = items.filter((it) => !it.gone);
-    const changed = (await Promise.all(live.map((it) => decryptItem(key, userId.current, it).catch(() => null)))).filter(
-      (e): e is NonNullable<typeof e> => e !== null,
-    );
-    const ids = deletedForGood(key);
-    for (const id of gone) ids.set(id, Infinity);
-    vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
   }, [loadEntries, logout]);
   useEffect(() => (unlocked ? startPolling(syncNow) : undefined), [unlocked, syncNow]);
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
