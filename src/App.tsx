@@ -152,9 +152,15 @@ export function App() {
     vaultStore.setEntries(key, () => entries);
   }, []);
 
+  /**
+   * Shows the vault once its entries are loaded. A lock that arrives during the load (another
+   * tab, the button, idle or sleep) wins: the locked screen stays, as for a shared unlock.
+   */
   const openVault = useCallback(async () => {
+    const key = vaultStore.key;
     setScreen({ name: 'busy', label: 'Decrypting your vault…' });
     await loadEntries();
+    if (!key || vaultStore.key !== key) return;
     setScreen({ name: 'vault' });
   }, [loadEntries]);
 

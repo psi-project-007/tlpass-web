@@ -157,4 +157,42 @@ describe('shared unlock from another tab (TPASS-177)', () => {
     await act(async () => tabs.handlers!.onUnlock(sharedKey));
     expect(await screen.findByText('Bank')).toBeInTheDocument();
   });
+
+  // Codex (web #44): the tab that unlocks with the password stays locked when a lock arrives
+  // while its own entries load.
+  it('a lock that arrives while this tab\'s own password unlock loads wins', async () => {
+    const user = await loginAndLock();
+    let release!: (items: unknown[]) => void;
+    m.listItems.mockReturnValueOnce(new Promise((r) => (release = r)));
+    await user.type(document.querySelector('input[name=master]')!, PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Unlock', exact: true }));
+    await waitFor(() => expect(m.listItems).toHaveBeenCalledTimes(2));
+    act(() => tabs.handlers!.onLock());
+    await act(async () => release([{ id: 'e1' }]));
+    expect(await screen.findByRole('heading', { name: 'Vault locked' })).toBeInTheDocument();
+    expect(screen.queryByText('Bank')).toBeNull();
+    expect(vaultStore.key).toBeNull();
+  });
+
+  it('a lock that arrives while the login loads the vault wins', async () => {
+    const user = userEvent.setup();
+    let release!: (items: unknown[]) => void;
+    m.listItems.mockReturnValueOnce(new Promise((r) => (release = r)));
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <App />
+      </MemoryRouter>,
+    );
+    await user.type(screen.getByLabelText('Email'), EMAIL);
+    await user.type(document.querySelector('input[name=master]')!, PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.type(await screen.findByLabelText('6-digit code'), '123456');
+    await user.click(screen.getByRole('button', { name: 'Log in' }));
+    await waitFor(() => expect(m.listItems).toHaveBeenCalled());
+    act(() => tabs.handlers!.onLock());
+    await act(async () => release([{ id: 'e1' }]));
+    expect(await screen.findByRole('heading', { name: 'Vault locked' })).toBeInTheDocument();
+    expect(screen.queryByText('Bank')).toBeNull();
+    expect(vaultStore.key).toBeNull();
+  });
 });
