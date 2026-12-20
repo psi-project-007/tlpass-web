@@ -941,7 +941,6 @@ export function App() {
     screen.name === 'masterPassword' ||
     screen.name === 'deleteAccount' ||
     screen.name === 'import';
-    screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions' || screen.name === 'masterPassword' || screen.name === 'import';
 
   /**
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
