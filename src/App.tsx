@@ -374,7 +374,14 @@ export function App() {
   const importEntries = async (entries: EntryData[], onProgress: (saved: number) => void) => {
     const key = vaultStore.key!;
     const sent = new Set<string>();
+    // A lock (button, shortcut, idle, sleep or another tab) stops the import: no new batch, and
+    // the rows not yet saved are dropped (TLP-014). Saved batches stay for duplicate detection.
+    const locked = new AbortController();
+    const unsubscribe = vaultStore.subscribe(() => {
+      if (vaultStore.key !== key) locked.abort(new Error('locked'));
+    });
     const addStored = async (items: StoredItem[]) => {
+      if (locked.signal.aborted) return;
       const added = await Promise.all(items.map((item) => decryptItem(key, userId.current, item)));
       vaultStore.setEntries(key, (all) => [...all.filter((e) => !added.some((a) => a.id === e.id)), ...added]);
     };
@@ -382,7 +389,9 @@ export function App() {
       return await runImport(
         entries,
         async (batch) => {
+          locked.signal.throwIfAborted();
           const records = await Promise.all(batch.map((data) => toRecord(key, userId.current, crypto.randomUUID(), data)));
+          locked.signal.throwIfAborted();
           records.forEach((r) => sent.add(r.id));
           try {
             await addStored((await api.createItems(records)).items);
@@ -393,9 +402,14 @@ export function App() {
           }
         },
         onProgress,
+        undefined,
+        undefined,
+        locked.signal,
       );
     } catch (err) {
       if (!(err instanceof ImportStoppedError)) throw err;
+      // Locked: nothing more is read or decrypted; the screen is gone with the vault.
+      if (locked.signal.aborted) throw err;
       if (err.cause instanceof AuthError) {
         await logout();
         throw err;
@@ -404,6 +418,8 @@ export function App() {
       // Without a fresh read of the vault the count is unknown, and the screen blocks a re-run.
       const stored = await countStored(ids).catch(() => null);
       throw new ImportStoppedError(stored, err.cause, ids);
+    } finally {
+      unsubscribe();
     }
   };
 

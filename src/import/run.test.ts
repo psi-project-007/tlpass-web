@@ -39,4 +39,62 @@ describe('runImport', () => {
     expect(err).toBeInstanceOf(ImportStoppedError);
     expect((err as ImportStoppedError).saved).toBe(20);
   });
+
+  // Codex (web #39): a lock during an import stops it and drops the rows not yet saved.
+  it('stops at the next batch when the vault locks, and drops the rows not yet saved', async () => {
+    const rows = entries(11);
+    const locked = new AbortController();
+    const batches: number[] = [];
+    const err = await runImport(
+      rows,
+      async (b) => void batches.push(b.length),
+      (n) => {
+        if (n === 10) locked.abort(new Error('locked')); // the lock arrives at the 10-row progress
+      },
+      async () => undefined,
+      () => 0,
+      locked.signal,
+    ).catch((e: unknown) => e);
+    expect(batches).toEqual([10]);
+    expect(err).toBeInstanceOf(ImportStoppedError);
+    expect((err as ImportStoppedError).saved).toBe(10);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a lock during the pacing wait ends the wait and sends nothing more', async () => {
+    const rows = entries(20);
+    const locked = new AbortController();
+    const batches: number[] = [];
+    const err = await runImport(
+      rows,
+      async (b) => void batches.push(b.length),
+      () => undefined,
+      async () => void locked.abort(new Error('locked')),
+      () => 0,
+      locked.signal,
+    ).catch((e: unknown) => e);
+    expect(batches).toEqual([10]);
+    expect((err as ImportStoppedError).saved).toBe(10);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('a lock while a batch is on its way keeps that batch counted and starts no other', async () => {
+    const rows = entries(30);
+    const locked = new AbortController();
+    const batches: number[] = [];
+    const err = await runImport(
+      rows,
+      async (b) => {
+        batches.push(b.length);
+        if (batches.length === 2) locked.abort(new Error('locked'));
+      },
+      () => undefined,
+      async () => undefined,
+      () => 0,
+      locked.signal,
+    ).catch((e: unknown) => e);
+    expect(batches).toEqual([10, 10]);
+    expect((err as ImportStoppedError).saved).toBe(20);
+    expect(rows).toHaveLength(0);
+  });
 });

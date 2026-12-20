@@ -20,32 +20,56 @@ export class ImportStoppedError extends Error {
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Waits ms, or less when signal is aborted (a lock ends the wait at once). */
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((r) => {
+    const t = setTimeout(done, ms);
+    function done() {
+      clearTimeout(t);
+      signal?.removeEventListener('abort', done);
+      r();
+    }
+    signal?.addEventListener('abort', done);
+  });
 
 /**
  * Saves entries in batches, paced to about PER_SECOND entries a second. Each batch is saved as
  * soon as it is sent, so when a batch fails the ones before it stay saved: the error says how
  * many, and running the import again offers those as duplicates.
+ *
+ * signal is aborted when the vault locks (TLP-014): no new batch starts, a wait ends at once,
+ * and the rows not yet saved are dropped from entries (emptied in place, so no screen or
+ * closure keeps the plaintext). The batches already saved stay on the server, so after unlock
+ * the next import finds them as duplicates.
  */
 export async function runImport(
   entries: EntryData[],
   saveBatch: (batch: EntryData[]) => Promise<void>,
   onProgress: (saved: number) => void,
-  wait: (ms: number) => Promise<void> = sleep,
+  wait: (ms: number, signal?: AbortSignal) => Promise<void> = sleep,
   now: () => number = Date.now,
+  signal?: AbortSignal,
 ): Promise<number> {
   const started = now();
   let saved = 0;
+  const stopIfLocked = () => {
+    if (!signal?.aborted) return;
+    entries.length = 0;
+    throw new ImportStoppedError(saved, signal.reason);
+  };
   while (saved < entries.length) {
     const due = started + (saved * 1000) / PER_SECOND;
-    if (due > now()) await wait(due - now());
+    if (due > now()) await wait(due - now(), signal);
+    stopIfLocked();
     const batch = entries.slice(saved, saved + BATCH_SIZE);
     try {
       await saveBatch(batch);
     } catch (err) {
+      stopIfLocked();
       throw new ImportStoppedError(saved, err);
     }
     saved += batch.length;
+    stopIfLocked();
     onProgress(saved);
   }
   return saved;
