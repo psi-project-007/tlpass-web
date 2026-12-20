@@ -153,6 +153,9 @@ export const api = {
   },
   createItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt'>) =>
     request<StoredItem>('POST', '/items', item),
+  /** Up to 25 new entries in one call (CSV import); ids already stored come back in existing. */
+  createItems: (items: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt'>[]) =>
+    request<{ items: StoredItem[]; existing: string[] }>('POST', '/items', { items }),
   updateItem: (item: Pick<StoredItem, 'id' | 'data' | 'priority' | 'lastChangedAt' | 'version'>) =>
     request<StoredItem>('PUT', `/items/${item.id}`, item),
   trashItem: (id: string) => request<StoredItem>('POST', `/items/${id}/trash`),
