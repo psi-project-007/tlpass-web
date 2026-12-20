@@ -49,7 +49,7 @@ export function announceLogout(): void {
   channel.close();
 }
 
-/** Tells every other TLPass tab that this one locked (TLP-014). TLP-019 decides what they do. */
+/** Tells every other TLPass tab that this one locked (TLP-014); they lock too (TLP-019, src/vault/tabs.ts). */
 export function announceLock(): void {
   if (typeof BroadcastChannel === 'undefined') return;
   const channel = new BroadcastChannel(CHANNEL);
