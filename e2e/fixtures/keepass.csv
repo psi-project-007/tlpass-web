@@ -1,0 +1,4 @@
+"Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created"
+"Root","Fake KeePass Router","kp.user@example.test","Fake-Kp-Pass-501!","https://router.keepass-fake.example.test","Fake keepass
+two-line note","","0","2026-12-01T10:00:00Z","2026-12-01T10:00:00Z"
+"Root","Fake KeePass Wiki","kp.user@example.test","Fake-Kp-Pass-502!","https://wiki.keepass-fake.example.test","","","0","2026-12-01T10:00:00Z","2026-12-01T10:00:00Z"
