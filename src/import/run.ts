@@ -83,6 +83,8 @@ export async function runImport(
       stopIfLocked();
       onProgress(saved);
     }
+    // A lock during the last progress report empties entries and ends the loop: still a stop.
+    stopIfLocked();
     return saved;
   } finally {
     signal?.removeEventListener('abort', drop);
