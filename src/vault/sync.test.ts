@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Entry } from '../lib/entries';
-import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling, SYNC_INTERVAL_MS, syncOnce } from './sync';
+import { cursorAfterLoad, mergeChanges, mergeFullRead, replaceIfNewer, startPolling, SYNC_INTERVAL_MS, syncOnce } from './sync';
 
 // TPASS-213. Fake data only.
 const entry = (id: string, version: number, updatedAt: string, over: Partial<Entry> = {}): Entry => ({
@@ -69,6 +69,36 @@ describe('answers to this tab\'s own changes (web #40 review)', () => {
     const fresh = replaceIfNewer(list, entry('b', 2, '2026-12-09T10:03:00Z', { deletedAt: '2026-12-09T10:03:00Z' }));
     expect(fresh[1].deletedAt).toBe('2026-12-09T10:03:00Z');
     expect(replaceIfNewer(list, entry('gone', 9, '2026-12-09T10:03:00Z')).map((e) => e.id)).toEqual(['a', 'b']);
+  });
+});
+
+describe('mergeFullRead (web #40 review: a late full read)', () => {
+  const t = '2026-12-09T10:00:00Z';
+  it('keeps a newer version a poll merged while the read was on its way', () => {
+    const before = [entry('a', 1, t)];
+    const now = [entry('a', 2, '2026-12-09T10:01:00Z', { name: 'Fake a v2' })];
+    const out = mergeFullRead(before, now, [entry('a', 1, t)]);
+    expect(out.map((e) => [e.id, e.version])).toEqual([['a', 2]]);
+  });
+
+  it('keeps an entry a poll or save added meanwhile, and drops one the read no longer has', () => {
+    const before = [entry('a', 1, t), entry('old', 1, t)];
+    const now = [entry('a', 1, t), entry('old', 1, t), entry('new', 1, '2026-12-09T10:01:00Z')];
+    const out = mergeFullRead(before, now, [entry('a', 1, t)]);
+    expect(out.map((e) => e.id).sort()).toEqual(['a', 'new']);
+  });
+
+  it('does not bring back an entry deleted for good meanwhile', () => {
+    const before = [entry('a', 1, t), entry('b', 2, t)];
+    const now = [entry('b', 2, t)];
+    const out = mergeFullRead(before, now, [entry('a', 1, t), entry('b', 2, t)], new Map([['a', Infinity]]));
+    expect(out.map((e) => e.id)).toEqual(['b']);
+  });
+
+  it('follows the read where nothing changed meanwhile', () => {
+    const before = [entry('a', 3, t)];
+    const out = mergeFullRead(before, before, [entry('a', 4, '2026-12-09T10:01:00Z'), entry('b', 1, t)]);
+    expect(out.map((e) => [e.id, e.version])).toEqual([['a', 4], ['b', 1]]);
   });
 });
 
