@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Entry } from '../lib/entries';
-import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling, SYNC_INTERVAL_MS } from './sync';
+import { cursorAfterLoad, mergeChanges, replaceIfNewer, startPolling, SYNC_INTERVAL_MS, syncOnce } from './sync';
 
 // TPASS-213. Fake data only.
 const entry = (id: string, version: number, updatedAt: string, over: Partial<Entry> = {}): Entry => ({
@@ -181,5 +181,44 @@ describe('startPolling', () => {
     expect(p.poll).toHaveBeenCalledTimes(2);
     expect(p.requests).toEqual(['page 0', 'page 0']);
     stop();
+  });
+});
+
+// Codex (web #40): an abandoned poll never moves the cursor past changes the vault did not apply.
+describe('syncOnce', () => {
+  const C0 = '2026-12-20T10:00:00.000000Z';
+  const C1 = '2026-12-20T10:05:00.000000Z';
+
+  it('a poll hidden or locked during its last page applies nothing and keeps the cursor', async () => {
+    const cursor = { current: C0 };
+    const stop = new AbortController();
+    let answer!: (v: { items: string[]; cursor: string }) => void;
+    const apply = vi.fn(async () => true);
+    const poll = syncOnce(cursor, () => new Promise((r) => (answer = r)), apply, stop.signal);
+    stop.abort(); // the tab is hidden (or the vault locks) while the last page is on its way
+    answer({ items: ['changed row'], cursor: C1 });
+    await poll;
+    expect(apply).not.toHaveBeenCalled();
+    expect(cursor.current).toBe(C0);
+
+    // The next poll asks from C0 again and gets the row.
+    const since: string[] = [];
+    await syncOnce(cursor, async (s) => (since.push(s), { items: ['changed row'], cursor: C1 }), apply, new AbortController().signal);
+    expect(since).toEqual([C0]);
+    expect(apply).toHaveBeenCalledWith(['changed row']);
+    expect(cursor.current).toBe(C1);
+  });
+
+  it('keeps the cursor when the changes could not be merged (the vault locked meanwhile)', async () => {
+    const cursor = { current: C0 };
+    await syncOnce(cursor, async () => ({ items: ['changed row'], cursor: C1 }), async () => false);
+    expect(cursor.current).toBe(C0);
+  });
+
+  it('leaves a cursor that a full load set meanwhile', async () => {
+    const cursor = { current: C0 };
+    const reloaded = '2026-12-20T10:09:00.000000Z';
+    await syncOnce(cursor, async () => ({ items: [], cursor: C1 }), async () => ((cursor.current = reloaded), true));
+    expect(cursor.current).toBe(reloaded);
   });
 });
