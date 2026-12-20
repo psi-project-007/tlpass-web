@@ -32,6 +32,7 @@ export interface VaultActions {
   lock: () => void;
   logout: () => void;
   openSettings: () => void;
+  openImport: () => void;
 }
 
 function initials(name: string) {
@@ -195,6 +196,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
       tools={
         <>
           <button className="secondary" onClick={() => setShowGenerator(!showGenerator)}>Generator</button>
+          <button className="secondary" onClick={actions.openImport}>Import</button>
           <button className="secondary" onClick={actions.openSettings}>Settings</button>
         </>
       }
