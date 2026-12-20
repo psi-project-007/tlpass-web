@@ -111,9 +111,12 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   latestCopy.current = copy;
   const copyRef = useCallback((value: string, what: string, entry?: Entry) => latestCopy.current(value, what, entry), []);
 
+  // Locking or leaving the vault unmounts it: the clipboard timer goes too, clearing a copied
+  // password that is still there, so nothing of it outlives the lock (TLP-014).
   useEffect(() => () => {
     window.clearTimeout(toastTimer.current);
-  }, []);
+    copier.dispose();
+  }, [copier]);
 
   const searchBox = useRef<HTMLInputElement>(null);
   useEffect(() => {
