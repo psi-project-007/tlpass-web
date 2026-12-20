@@ -165,7 +165,7 @@ describe('shared unlock from another tab (TPASS-177)', () => {
     let release!: (items: unknown[]) => void;
     m.listItems.mockReturnValueOnce(new Promise((r) => (release = r)));
     await user.type(document.querySelector('input[name=master]')!, PASSWORD);
-    await user.click(screen.getByRole('button', { name: 'Unlock', exact: true }));
+    await user.click(screen.getByRole('button', { name: /^Unlock$/ }));
     await waitFor(() => expect(m.listItems).toHaveBeenCalledTimes(2));
     act(() => tabs.handlers!.onLock());
     await act(async () => release([{ id: 'e1' }]));
