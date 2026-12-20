@@ -1123,7 +1123,6 @@ export function App() {
     else navigate(PATHS[current.name], { replace: true });
   }, [location.pathname, navigate]);
 
-  // The master password and new-recovery-key forms keep the vault open behind it, so it auto-locks like the vault.
   /** True while a new recovery key is being stored after its step-up (the busy screen). */
   const keyBusy = useRef(false);
   // Auto-lock runs on every screen that holds the Vault Key, the recovery words screens and the
@@ -1134,12 +1133,11 @@ export function App() {
     screen.name === 'sessions' ||
     screen.name === 'masterPassword' ||
     screen.name === 'deleteAccount' ||
+    screen.name === 'import' ||
     screen.name === 'recoveryReauth' ||
     screen.name === 'recoveryShow' ||
     screen.name === 'recoveryConfirm' ||
     (screen.name === 'busy' && keyBusy.current);
-    screen.name === 'deleteAccount';
-    screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions' || screen.name === 'masterPassword' || screen.name === 'import';
 
   /**
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
