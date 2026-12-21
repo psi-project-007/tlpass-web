@@ -203,6 +203,13 @@ input[type='range'] { padding: 0; border: none; box-shadow: none; accent-color: 
 .settings { max-width: 640px; margin: 28px auto; padding: 0 20px; width: 100%; }
 .settings h1 { margin-bottom: 18px; }
 .settings .panel h2 { font-size: 1.05rem; margin: 0 0 14px; }
+.conflict { border-top: 1px solid var(--line); padding: 12px 0; }
+.conflict h3 { font-size: 0.9rem; margin: 0 0 8px; }
+.conflict-choice { display: grid; grid-template-columns: auto 110px 1fr; align-items: center; gap: 10px; padding: 6px 0; cursor: pointer; }
+.conflict-choice .v { overflow-wrap: anywhere; white-space: pre-wrap; }
+.history { border-top: 1px solid var(--line); padding-top: 12px; }
+.history h3 { font-size: 0.85rem; color: var(--muted); margin: 0 0 4px; font-weight: 600; }
+.history .kv { border-top: none; padding: 6px 0; }
 
 /* Recovery words (TLP-037) */
 .word-hint { display: block; min-height: 1.1em; font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
