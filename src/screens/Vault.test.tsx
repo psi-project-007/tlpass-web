@@ -296,6 +296,41 @@ describe('Trash', () => {
     }
   });
 
+  it('closes a pending Delete for good at purgeAt, and a confirm after it deletes nothing (TPASS-203 AC2)', () => {
+    vi.useFakeTimers();
+    try {
+      const purgeAt = Date.parse('2026-12-21T12:00:00Z');
+      const soon = { ...ENTRIES[2], id: 'soon', name: 'Fake Soon Gone', purgeAt: '2026-12-21T12:00:00Z' };
+      const open = () => {
+        cleanup();
+        vi.setSystemTime(purgeAt - 1000);
+        const acts = actions();
+        render(<Vault email="demo@example.test" entries={[...ENTRIES, soon]} actions={acts} />);
+        fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+        fireEvent.click(screen.getByText('Fake Soon Gone', { selector: '.row-title' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Delete for good' }));
+        expect(confirmIn('Delete for good?')).toHaveTextContent('Fake Soon Gone');
+        return acts;
+      };
+
+      // Left open past purgeAt: the dialog closes with the entry.
+      let acts = open();
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(acts.remove).not.toHaveBeenCalled();
+
+      // Confirmed after purgeAt, before anything re-renders: nothing is deleted.
+      acts = open();
+      vi.setSystemTime(purgeAt + 1000);
+      fireEvent.click(within(confirmIn('Delete for good?')).getByRole('button', { name: 'Delete for good' }));
+      expect(acts.remove).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(screen.queryByText('Fake Soon Gone')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('closes an open Trash entry by itself when purgeAt passes', () => {
     vi.useFakeTimers();
     try {

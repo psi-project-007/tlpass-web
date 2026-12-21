@@ -51,6 +51,8 @@ interface Confirm {
   body: string;
   action: string;
   run: () => void;
+  /** The entry it acts on: the dialog closes, and does nothing, once that entry is gone (TLP-029 purgeAt). */
+  entryId?: string;
 }
 
 function ConfirmDialog({ confirm, onClose }: { confirm: Confirm; onClose: () => void }) {
@@ -198,6 +200,12 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   };
 
   const selected = active.find((e) => e.id === selectedId) ?? trashed.find((e) => e.id === selectedId) ?? null;
+  // A pending confirmation follows the same rule: once its entry is purged it closes, and a click
+  // that lands after purgeAt but before the views catch up does nothing.
+  const confirmEntry = confirm?.entryId ? (active.find((e) => e.id === confirm.entryId) ?? trashed.find((e) => e.id === confirm.entryId)) : undefined;
+  useEffect(() => {
+    if (confirm?.entryId && !confirmEntry) setConfirm(null);
+  }, [confirm, confirmEntry]);
   // Only history within the 30-day rule is shown or copied, also when the entry still holds an
   // older item (its clean-up save failed, or the 30 days ended while the vault was open, TPASS-205).
   const selectedHistory = selected?.history;
@@ -358,6 +366,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                       className="secondary danger"
                       onClick={() =>
                         whileKept(selected, () => setConfirm({
+                          entryId: selected.id,
                           title: 'Delete for good?',
                           body: `"${selected.name}" will be deleted for good. This cannot be undone.`,
                           action: 'Delete for good',
@@ -424,7 +433,12 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
         />
       )}
 
-      {confirm && <ConfirmDialog confirm={confirm} onClose={() => setConfirm(null)} />}
+      {confirm && (!confirm.entryId || confirmEntry) && (
+        <ConfirmDialog
+          confirm={confirmEntry ? { ...confirm, run: () => whileKept(confirmEntry, confirm.run) } : confirm}
+          onClose={() => setConfirm(null)}
+        />
+      )}
       {merging && (
         <ConflictDialog
           conflicts={merging.conflicts}
