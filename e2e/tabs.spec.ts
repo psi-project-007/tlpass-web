@@ -1,35 +1,11 @@
 import { expect, test, type Page } from '@playwright/test';
-import { freshEmail, logIn, master, signUpToVault, stubBreachCheck } from './helpers';
+import { codeStepsSince, freshEmail, logIn, master, signUpToVault, stubBreachCheck, unusedCodeTime } from './helpers';
 
 // TPASS-178 (TLP-019): lock, unlock and logout across tabs of one browser; another browser
 // is not affected. Fake data only.
 
 const lockedHeading = (page: Page) => page.getByRole('heading', { name: 'Vault locked' });
 const vaultHeading = (page: Page) => page.getByRole('heading', { name: 'Your vault is empty' });
-
-const STEP_MS = 30_000;
-const stepOf = (ms: number) => Math.floor(ms / STEP_MS);
-
-/**
- * A time inside a 30-second code step that no sign-in of this test has used yet (a code is
- * accepted only once), taken as the current step or the next, with at least 8 seconds left in
- * the current one so the code is still valid when the form is sent. Waits for a new step when
- * both are taken. The chosen step is marked used.
- */
-async function unusedCodeTime(page: Page, used: Set<number>): Promise<number> {
-  for (;;) {
-    const now = Date.now();
-    const left = STEP_MS - (now % STEP_MS);
-    if (left >= 8_000) {
-      const step = [stepOf(now), stepOf(now) + 1].find((s) => !used.has(s));
-      if (step !== undefined) {
-        used.add(step);
-        return step * STEP_MS + 1_000;
-      }
-    }
-    await page.waitForTimeout(left + 250);
-  }
-}
 
 test('three tabs lock, unlock and log out together; another browser stays unlocked', async ({ browser }) => {
   test.setTimeout(180_000);
@@ -38,9 +14,7 @@ test('three tabs lock, unlock and log out together; another browser stays unlock
   await stubBreachCheck(first);
   const signUpFrom = Date.now();
   const account = await signUpToVault(first, freshEmail('tabs'));
-  // Every step the sign-up's codes may have come from.
-  const used = new Set<number>();
-  for (let s = stepOf(signUpFrom); s <= stepOf(Date.now()); s++) used.add(s);
+  const used = codeStepsSince(signUpFrom);
   const offlineAccounts = await first.evaluate(() => localStorage.getItem('tlpass-offline-accounts'));
 
   // Two more tabs in the same browser, each signed in with a code of its own.

@@ -152,3 +152,34 @@ export async function logIn(page: Page, email: string, key: string, at = Date.no
   await page.locator('input[name=code]').fill(totpCode(key, at));
   await page.getByRole('button', { name: 'Log in' }).click();
 }
+
+export const STEP_MS = 30_000;
+export const stepOf = (ms: number) => Math.floor(ms / STEP_MS);
+
+/**
+ * A time inside a 30-second code step that no sign-in of this test has used yet (a code is
+ * accepted only once), taken as the current step or the next, with at least 8 seconds left in
+ * the current one so the code is still valid when the form is sent. Waits for a new step when
+ * both are taken. The chosen step is marked used.
+ */
+export async function unusedCodeTime(page: Page, used: Set<number>): Promise<number> {
+  for (;;) {
+    const now = Date.now();
+    const left = STEP_MS - (now % STEP_MS);
+    if (left >= 8_000) {
+      const step = [stepOf(now), stepOf(now) + 1].find((s) => !used.has(s));
+      if (step !== undefined) {
+        used.add(step);
+        return step * STEP_MS + 1_000;
+      }
+    }
+    await page.waitForTimeout(left + 250);
+  }
+}
+
+/** The code steps from `since` to now: every step a sign-in in between may have used. */
+export function codeStepsSince(since: number): Set<number> {
+  const used = new Set<number>();
+  for (let s = stepOf(since); s <= stepOf(Date.now()); s++) used.add(s);
+  return used;
+}
