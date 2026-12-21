@@ -8,7 +8,7 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
-import { editBase, touchDebouncer, touchLastUsed } from './vault/save';
+import { ConflictError, editBase, editedChangedAt, touchDebouncer, touchLastUsed } from './vault/save';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { Unlock } from './screens/Unlock';
@@ -553,7 +553,7 @@ export function App() {
       }
       if (err instanceof ApiError && err.status === 409) {
         await loadEntries();
-        throw new Error('This entry was changed on another device. The latest version is loaded; make your change again.');
+        throw new ConflictError();
       }
       if (err instanceof AuthError) {
         await logout();
@@ -578,7 +578,7 @@ export function App() {
         const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id);
         const { version, lastUsedAt } = editBase(entry, latest);
         const withUse = lastUsedAt ? { ...data, lastUsedAt } : data;
-        await save(entry.id, withUse, version, data.password === entry.password ? entry.lastChangedAt : undefined);
+        await save(entry.id, withUse, version, editedChangedAt(entry, data.password));
       }),
     trash: (entry) => conflictAware(() => replace(api.trashItem(entry.id))),
     restore: (entry) => conflictAware(() => replace(api.restoreItem(entry.id))),

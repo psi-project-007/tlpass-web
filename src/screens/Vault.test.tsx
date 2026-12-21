@@ -186,3 +186,17 @@ describe('copy buttons', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 });
+
+describe('edit conflicts', () => {
+  it('closes the form and says to make the change again when another device saved first', async () => {
+    const acts = actions();
+    const { ConflictError } = await import('../vault/save');
+    acts.update = vi.fn().mockRejectedValue(new ConflictError());
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit entry' })).toBeNull());
+    expect(screen.getByRole('status').textContent).toMatch(/changed on another device/);
+  });
+});
