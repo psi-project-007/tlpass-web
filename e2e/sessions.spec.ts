@@ -42,13 +42,19 @@ async function storedRefreshToken(page: Page): Promise<string | null> {
  * portal does on a new page) and returns the new ID token. The pool and client come from the old
  * ID token (iss, aud).
  */
-async function refreshOnCognito(idToken: string, refreshToken: string): Promise<string> {
+async function refreshOnCognito(apiBase: string, idToken: string, refreshToken: string): Promise<string> {
   const { iss, aud } = claims(idToken);
-  const res = await fetch(`${iss.replace(/\/[^/]+$/, '')}/`, {
+  const init = {
     method: 'POST',
     headers: { 'content-type': 'application/x-amz-json-1.1', 'x-amz-target': 'AWSCognitoIdentityProviderService.InitiateAuth' },
     body: JSON.stringify({ AuthFlow: 'REFRESH_TOKEN_AUTH', ClientId: aud, AuthParameters: { REFRESH_TOKEN: refreshToken } }),
-  });
+  };
+  // The sign-in client has a secret only the API's sign-in proxy holds (DEC-037), so its
+  // refresh goes through the proxy like the portal's own. An API without the proxy (404) or a
+  // portal still on the public client (400 invalid_client) refreshes straight with Cognito.
+  let res = await fetch(`${apiBase}/cognito`, init);
+  const direct = res.status === 404 || (res.status === 400 && (await res.clone().json().catch(() => ({}))).error === 'invalid_client');
+  if (direct) res = await fetch(`${iss.replace(/\/[^/]+$/, '')}/`, init);
   expect(res.status, 'Cognito refresh').toBe(200);
   return (await res.json()).AuthenticationResult.IdToken;
 }
@@ -105,7 +111,7 @@ test('lists each browser, ends one and then all others, and an ended browser is 
   const phoneBearer = phone.session.headers.authorization?.replace(/^Bearer /, '');
   if (phoneBearer) {
     expect(phone.refreshToken, 'refresh token in IndexedDB').toBeTruthy();
-    const refreshed = await refreshOnCognito(phoneBearer, phone.refreshToken!);
+    const refreshed = await refreshOnCognito(phone.session.base, phoneBearer, phone.refreshToken!);
     expect(claims(refreshed).jti).not.toBe(claims(phoneBearer).jti);
     expect(claims(refreshed).origin_jti).toBe(claims(phoneBearer).origin_jti);
     const res = await fetch(`${phone.session.base}/items`, { headers: { authorization: `Bearer ${refreshed}` } });
