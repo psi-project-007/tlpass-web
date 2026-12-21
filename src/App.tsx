@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
-import { ApiError, api, type Profile, type StoredItem } from './lib/api';
+import { ApiError, api, setUnauthorizedHandler, type Profile, type StoredItem } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
@@ -17,6 +17,8 @@ import { ImportScreen } from './vault/Import';
 import { ImportStoppedError, runImport } from './import/run';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { useSleepLock } from './vault/sleepLock';
+import { SessionsScreen } from './vault/Sessions';
+import { cursorAfterLoad, mergeChanges, mergeFullRead, replaceIfNewer, startPolling, syncOnce } from './vault/sync';
 import { announceUnlock, listenToTabs, requestKey } from './vault/tabs';
 import { SettingsScreen } from './vault/Settings';
 import { WrongPasswordError, vaultStore } from './vault/store';
@@ -34,6 +36,7 @@ type Screen =
   | { name: 'locked' }
   | { name: 'vault' }
   | { name: 'settings' }
+  | { name: 'sessions' }
   | { name: 'import' };
 
 /**
@@ -72,6 +75,7 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   locked: '/unlock',
   vault: '/vault',
   settings: '/settings',
+  sessions: '/settings/sessions',
   import: '/import',
 };
 
@@ -150,11 +154,31 @@ export function App() {
     void api.getProfile().then(applyProfile, () => undefined);
   };
 
+  /** Where the next sync poll starts (TLP-033); set by a full load and moved only by polls. */
+  const syncCursor = useRef('');
+  /**
+   * Ids deleted for good since this unlock (here or on another device), with the highest
+   * version known deleted (Infinity once the id is gone): a save answer that arrives after the
+   * deletion must not add the entry again. Kept per vault key in a WeakMap, so the map never
+   * holds the key itself: locking drops the key, and a new key starts afresh.
+   */
+  const deleted = useRef(new WeakMap<CryptoKey, Map<string, number>>());
+  const deletedForGood = (key: CryptoKey) => {
+    let ids = deleted.current.get(key);
+    if (!ids) deleted.current.set(key, (ids = new Map()));
+    return ids;
+  };
   const loadEntries = useCallback(async () => {
     const key = vaultStore.key;
     if (!key) return;
-    const { entries } = await decryptAll(key, userId.current, await api.listItems());
-    vaultStore.setEntries(key, () => entries);
+    const before = vaultStore.getSnapshot().entries;
+    const items = await api.listItems();
+    const { entries } = await decryptAll(key, userId.current, items);
+    vaultStore.setEntries(key, (now) => mergeFullRead(before, now, entries, deletedForGood(key)));
+    // The server's cursor was taken before the first page, so an edit saved on another device to
+    // a page already read comes with the first poll. Without one (an older API), the newest change
+    // read less the settle window.
+    syncCursor.current = items.cursor ?? cursorAfterLoad(items);
     // Old passwords past 30 days leave the history on unlock (TPASS-205), saved in the background.
     void savePrunedHistory({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, entries).then((saved) => {
       if (!saved.length || vaultStore.key !== key) return;
@@ -389,6 +413,18 @@ export function App() {
     [lockTab, openSharedKey],
   );
 
+  // TPASS-154: any 401 from a signed-in API call means this sign-in has ended (for example from
+  // the sessions list on another device), so the portal logs out. Once per page.
+  const endedOnce = useRef(false);
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      if (endedOnce.current) return;
+      endedOnce.current = true;
+      void logout();
+    });
+    return () => setUnauthorizedHandler(() => undefined);
+  }, [logout]);
+
   // Another tab logged out: this one ends its own sign-in too, without announcing it again.
   useEffect(() => onLogoutElsewhere(() => void logout(false)), [logout]);
 
@@ -430,7 +466,9 @@ export function App() {
     const body = await toRecord(key, userId.current, id, data, lastChangedAt);
     const stored = version === undefined ? await api.createItem(body) : await api.updateItem({ ...body, version });
     const entry = await decryptItem(key, userId.current, stored);
-    vaultStore.setEntries(key, (all) => [...all.filter((e) => e.id !== id), entry]);
+    // By version, like a poll: a newer version a poll merged while this save was on its way
+    // stays (TLP-033); the poll has moved the cursor past it, so it would not come again.
+    vaultStore.setEntries(key, (all) => mergeChanges(all, [entry], [], deletedForGood(key)));
   };
 
   /**
@@ -496,9 +534,11 @@ export function App() {
   const readVault = async () => {
     const key = vaultStore.key;
     if (!key) throw new Error('locked');
+    const before = vaultStore.getSnapshot().entries;
     const { entries } = await decryptAll(key, userId.current, await api.listItems());
-    vaultStore.setEntries(key, () => entries);
-    return entries;
+    // Merged, not replaced: a newer version a poll applied meanwhile stays (TLP-033).
+    vaultStore.setEntries(key, (now) => mergeFullRead(before, now, entries, deletedForGood(key)));
+    return vaultStore.key === key ? vaultStore.getSnapshot().entries : entries;
   };
 
   /** Reads the vault again and counts which of these imported ids are stored. */
@@ -528,11 +568,11 @@ export function App() {
     }
   };
 
-  const replace = async (stored: Promise<import('./lib/api').StoredItem>) => {
+  const replace = async (stored: Promise<StoredItem>) => {
     const item = await stored;
     const key = vaultStore.key!;
     const entry = await decryptItem(key, userId.current, item);
-    vaultStore.setEntries(key, (all) => all.map((e) => (e.id === entry.id ? entry : e)));
+    vaultStore.setEntries(key, (all) => replaceIfNewer(all, entry));
   };
 
   const actions: VaultActions = {
@@ -553,21 +593,48 @@ export function App() {
     remove: (entry) =>
       conflictAware(async () => {
         await api.deleteItem(entry.id);
+        deletedForGood(vaultStore.key!).set(entry.id, Infinity);
         vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => e.id !== entry.id));
       }),
     emptyTrash: () =>
       conflictAware(async () => {
+        // Only the entries in Trash when the request went out are known deleted, and only at the
+        // version seen there: the server skips one restored on another device first (a newer
+        // version), so a poll that brings it back live is merged. One trashed on another device
+        // while the answer was on its way stays until a poll says otherwise.
+        const sent = new Map(
+          vaultStore
+            .getSnapshot()
+            .entries.filter((e) => e.deletedAt)
+            .map((e) => [e.id, e.version] as const),
+        );
         await api.emptyTrash();
-        vaultStore.setEntries(vaultStore.key!, (all) => all.filter((e) => !e.deletedAt));
+        const key = vaultStore.key;
+        if (!key) return;
+        const ids = deletedForGood(key);
+        for (const [id, version] of sent) ids.set(id, Math.max(ids.get(id) ?? -Infinity, version));
+        vaultStore.setEntries(key, (all) => all.filter((e) => !(sent.has(e.id) && e.version <= sent.get(e.id)!)));
       }),
-    reload: loadEntries,
+    // Refresh: a failure is reported on screen; one that means the sign-in has ended logs out.
+    reload: async () => {
+      try {
+        await loadEntries();
+      } catch (err) {
+        if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) {
+          await logout();
+          return;
+        }
+        throw new Error('Could not refresh. Check your connection and try again.');
+      }
+    },
     used: (entry) => {
       const key = vaultStore.key;
       if (!key || !shouldTouch.current(entry.id)) return;
       // In the background and silent: a failure only means 'last used' is not updated.
       const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id) ?? entry;
       const touch = touchLastUsed({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, latest)
-        .then((saved) => vaultStore.setEntries(key, (all) => all.map((e) => (e.id === saved.id ? saved : e))))
+        // A poll may have merged a newer version meanwhile: keep it.
+        .then((saved) => vaultStore.setEntries(key, (all) => replaceIfNewer(all, saved)))
         .catch(() => undefined)
         .finally(() => pendingTouch.current.delete(entry.id));
       pendingTouch.current.set(entry.id, touch);
@@ -590,7 +657,42 @@ export function App() {
     else navigate(PATHS[current.name], { replace: true });
   }, [location.pathname, navigate]);
 
-  const unlocked = screen.name === 'vault' || screen.name === 'settings' || screen.name === 'import';
+  const unlocked = screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions' || screen.name === 'import';
+
+  /**
+   * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
+   * again, fetch the entries changed after the sync cursor and merge them in. Unlock already does
+   * a full load, and so does Refresh; they set the cursor. An empty vault polls from the epoch,
+   * the same way. A 401 ends the sign-in.
+   */
+  const syncNow = useCallback(async (signal?: AbortSignal) => {
+    const key = vaultStore.key;
+    if (!key) return;
+    /** Merges one poll's changes; false when the vault locked (or changed key) meanwhile. */
+    const apply = async (items: StoredItem[]) => {
+      // An entry deleted for good elsewhere comes as {id, gone} with nothing to decrypt.
+      const gone = items.filter((it) => it.gone).map((it) => it.id);
+      const live = items.filter((it) => !it.gone);
+      const changed = (await Promise.all(live.map((it) => decryptItem(key, userId.current, it).catch(() => null)))).filter(
+        (e): e is NonNullable<typeof e> => e !== null,
+      );
+      if (vaultStore.key !== key) return false;
+      const ids = deletedForGood(key);
+      for (const id of gone) ids.set(id, Infinity);
+      vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
+      return true;
+    };
+    try {
+      if (!syncCursor.current) await loadEntries();
+      // Lock or a hidden tab aborts signal: no further page is asked for, and a poll abandoned
+      // on its way (even on its last page) applies nothing and leaves the cursor.
+      await syncOnce(syncCursor, api.listChangedItems, apply, signal);
+    } catch (err) {
+      if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
+      throw err;
+    }
+  }, [loadEntries, logout]);
+  useEffect(() => (unlocked ? startPolling(syncNow) : undefined), [unlocked, syncNow]);
   const autoLockMinutes = settings?.autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
   const { warning, stay } = useIdleLock(unlocked, autoLockMinutes, lock);
   // TLP-017: lock after the device sleeps or the tab stays hidden for 15 minutes; on by default.
@@ -693,6 +795,24 @@ export function App() {
             settings={settings ?? { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES, lockOnSleep: true }}
             onSave={saveSettings}
             onBack={() => setScreen({ name: 'vault' })}
+            onSessions={() => setScreen({ name: 'sessions' })}
+            onLock={lock}
+            onLogout={() => void logout()}
+          />
+          {idleWarning}
+        </>
+      );
+    case 'sessions':
+      return (
+        <>
+          <SessionsScreen
+            email={email}
+            load={api.listSessions}
+            endOne={(id) => api.endOneSession(id)}
+            endOthers={async () => {
+              await api.endOtherSessions();
+            }}
+            onBack={() => setScreen({ name: 'settings' })}
             onLock={lock}
             onLogout={() => void logout()}
           />

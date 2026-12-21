@@ -18,7 +18,7 @@ export function captureApiSession(page: Page, email: string): Promise<ApiSession
   return page.waitForRequest(isApiCall).then(async (r) => {
     const all = await r.allHeaders();
     const headers: Record<string, string> = {};
-    for (const name of ['authorization', 'x-local-user']) if (all[name]) headers[name] = all[name];
+    for (const name of ['authorization', 'x-local-user', 'x-local-session']) if (all[name]) headers[name] = all[name];
     const base = r.url().replace(/\/(items|profile).*$/, '');
     return { base, headers, userId: userIdFrom(headers, email) };
   });
