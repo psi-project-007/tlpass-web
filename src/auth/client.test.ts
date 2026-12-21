@@ -193,6 +193,21 @@ describe('AuthClient.resume', () => {
     expect(await persistent.keys()).toEqual([`${prefix}.refreshToken`]);
   });
 
+  it('sends sign-in and refresh calls through the API sign-in proxy when one is given (DEC-037)', async () => {
+    vi.clearAllMocks();
+    const persistent = new MapStore();
+    const fetchFn = vi.fn(ok({ AccessToken: 'a', IdToken: 'i' }));
+    const proxy = 'https://api.example.test/cognito';
+    const client = new AuthClient('eu-central-1_pool', 'client-id', persistent, fetchFn as unknown as typeof fetch, proxy);
+    expect(amplify.configure).toHaveBeenCalledWith({
+      Auth: { Cognito: { userPoolId: 'eu-central-1_pool', userPoolClientId: 'client-id', userPoolEndpoint: proxy } },
+    });
+    await persistent.set(`${prefix}.refreshToken`, 'refresh-1');
+    amplify.fetchAuthSession.mockResolvedValue({ tokens: { idToken: { toString: () => 'i', payload: { email } } } });
+    await expect(client.resume()).resolves.toBe(email);
+    expect((fetchFn.mock.calls[0] as unknown as [string])[0]).toBe(proxy);
+  });
+
   it('stores a rotated refresh token', async () => {
     const { client, persistent } = setup(ok({ AccessToken: 'a', IdToken: 'i', RefreshToken: 'refresh-2' }));
     await persistent.set(`${prefix}.refreshToken`, 'refresh-1');

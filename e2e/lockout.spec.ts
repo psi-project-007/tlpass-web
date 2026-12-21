@@ -133,21 +133,12 @@ test('AC5: a successful login resets the count (4 wrong, 1 right, 4 wrong does n
   await page.getByRole('button', { name: 'Log out' }).click();
   await expect(page).toHaveURL(/\/login$/, { timeout: 30_000 });
   for (let i = 0; i < 4; i++) await wrong(page, email);
-  // The 5th attempt since the success is the right one: it starts a lock before the password
-  // is checked, and its success ends it, so no check comes after it (api #20, lock early and
-  // undo on success).
+  // The 5th attempt since the success is the right one: no lock, no check.
   // A code is used only once: wait until the next 30-second step is the current one's neighbour.
   const wait = firstCodeAt - Date.now();
   if (wait > 0) await page.waitForTimeout(wait);
   await logIn(page, email, key, Date.now() + 30_000);
   await expect(page.getByRole('button', { name: 'Lock' })).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId('human-check')).toHaveCount(0);
-  // Each right 5th attempt sent the lock email before its password was checked (the email says
-  // to ignore it if that attempt worked): one after the first 4 wrong, one after the next 4.
-  expect(await lockNotices(page, email)).toEqual([LOCK_SUBJECT, LOCK_SUBJECT]);
-  // Unlocked: 4 more wrong attempts still do not lock.
-  await page.getByRole('button', { name: 'Log out' }).click();
-  await expect(page).toHaveURL(/\/login$/, { timeout: 30_000 });
-  for (let i = 0; i < 4; i++) await wrong(page, email);
-  await expect(page.getByTestId('human-check')).toHaveCount(0);
+  expect(await lockNotices(page, email)).toEqual([]);
 });

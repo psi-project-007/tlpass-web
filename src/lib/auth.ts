@@ -26,7 +26,13 @@ export interface AuthClient {
 
 /** The screens' view of src/auth/client.ts (Amplify v6, SRP). */
 export class CognitoAuth implements AuthClient {
-  private client = new CognitoClient(config.userPoolId, config.userPoolClientId);
+  private client = new CognitoClient(
+    config.userPoolId,
+    config.userPoolClientId,
+    undefined,
+    undefined,
+    `${config.apiUrl}/cognito`,
+  );
 
   signUp(email: string, authHash: string) {
     return this.client.signUp(email, authHash);
@@ -141,11 +147,24 @@ export class OfflineAuth implements AuthClient {
     if (!res.ok && res.status !== 404) throw new AuthError('other', `local ${name} failed: ${res.status}`);
   }
 
+  private async reportFailure(email: string) {
+    const res = await fetch(`${config.apiUrl}/local/failed`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    if (!res.ok && res.status !== 404) throw new AuthError('other', `local failed report: ${res.status}`);
+  }
+
   async signIn(email: string, authHash: string, turnstile?: string): Promise<SignInStep> {
     const account = this.accounts()[email];
     // Like Cognito: the pre-authentication trigger runs before the password is checked.
     if (account) await this.trigger('preauth', { email, ...(turnstile ? { turnstile } : {}) });
-    if (!account || account.authHash !== authHash) throw new AuthError('credentials');
+    if (!account || account.authHash !== authHash) {
+      // DEC-037: the sign-in proxy counts each wrong password; cmd/local stands in for it.
+      if (account) await this.reportFailure(email);
+      throw new AuthError('credentials');
+    }
     const submit = async (code: string) => {
       if (!(await totpMatches(OFFLINE_TOTP_SECRET, code))) throw new AuthError('code');
       await this.trigger('postauth', { email });

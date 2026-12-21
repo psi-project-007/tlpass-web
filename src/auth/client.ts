@@ -94,8 +94,18 @@ export class AuthClient {
     private readonly userPoolClientId: string,
     private readonly store: PersistentStore = new IndexedDbStore(),
     private readonly fetchFn: typeof fetch = (...args) => fetch(...args),
+    /**
+     * DEC-037: where Cognito's sign-in calls go. The deployed portal sends them through the
+     * API's sign-in proxy (POST /cognito), which adds the app client's secret and counts each
+     * wrong password, so the 5th real failure starts the lock. Unset means Cognito itself.
+     */
+    private readonly cognitoEndpoint?: string,
   ) {
-    Amplify.configure({ Auth: { Cognito: { userPoolId, userPoolClientId } } });
+    Amplify.configure({
+      Auth: {
+        Cognito: { userPoolId, userPoolClientId, ...(cognitoEndpoint ? { userPoolEndpoint: cognitoEndpoint } : {}) },
+      },
+    });
     this.storage = new SplitTokenStorage(store);
     cognitoUserPoolsTokenProvider.setKeyValueStorage(this.storage);
   }
@@ -127,7 +137,7 @@ export class AuthClient {
 
     let res: Response;
     try {
-      res = await this.fetchFn(`https://cognito-idp.${region}.amazonaws.com/`, {
+      res = await this.fetchFn(this.cognitoEndpoint ?? `https://cognito-idp.${region}.amazonaws.com/`, {
         method: 'POST',
         headers: {
           'content-type': 'application/x-amz-json-1.1',
