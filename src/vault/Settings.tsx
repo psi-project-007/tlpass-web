@@ -15,6 +15,7 @@ export function SettingsScreen({
   onSave,
   onNewRecoveryKey,
   onBack,
+  onSessions,
   onLock,
   onLogout,
 }: {
@@ -24,6 +25,8 @@ export function SettingsScreen({
   /** Opens the new recovery key flow (TLP-040). */
   onNewRecoveryKey: () => void;
   onBack: () => void;
+  /** Opens /settings/sessions (TLP-009). */
+  onSessions?: () => void;
   onLock: () => void;
   onLogout: () => void;
 }) {
@@ -91,6 +94,13 @@ export function SettingsScreen({
           </p>
           <button className="secondary" onClick={onNewRecoveryKey}>Create a new recovery key</button>
         </section>
+        {onSessions && (
+          <section className="panel" aria-labelledby="sessions-heading">
+            <h2 id="sessions-heading">Sessions</h2>
+            <p className="muted small">See where your account is logged in and end any session you do not trust.</p>
+            <button className="secondary" onClick={onSessions}>See active sessions</button>
+          </section>
+        )}
       </main>
     </VaultLayout>
   );
