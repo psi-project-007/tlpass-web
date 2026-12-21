@@ -66,3 +66,13 @@ describe('splitTrash', () => {
     expect(trash.map((e) => e.name)).toEqual(['in trash']);
   });
 });
+
+describe('daysLeft', () => {
+  const now = new Date('2026-12-14T12:00:00Z');
+  it('rounds up to whole days and never goes below 0', async () => {
+    const { daysLeft } = await import('./load');
+    expect(daysLeft('2027-01-13T12:00:00Z', now)).toBe(30);
+    expect(daysLeft('2026-12-14T12:00:01Z', now)).toBe(1);
+    expect(daysLeft('2026-12-01T00:00:00Z', now)).toBe(0);
+  });
+});
