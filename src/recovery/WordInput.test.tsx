@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { WordInput, type WordInputState } from './WordInput';
+import { numberedWords } from './words';
 
 // Published BIP-39 test vector (entropy 7f7f…7f), fake data only.
 const VECTOR = 'legal winner thank year wave sausage worth useful legal winner thank yellow'.split(' ');
@@ -60,6 +61,18 @@ describe('WordInput', () => {
     fireEvent.paste(box(1), { clipboardData: { getData: () => `  ${VECTOR.map((w, i) => (i % 2 ? w.toUpperCase() : w)).join('\n  ')} ` } });
     expect(ALL.map((i) => box(i + 1).value.toLowerCase())).toEqual(VECTOR);
     await waitFor(() => expect(last(onChange)).toEqual({ words: VECTOR, complete: true }));
+  });
+
+  it('fills all 12 boxes, or only the asked ones, from the numbered list Copy words makes', async () => {
+    const numbered = numberedWords(VECTOR);
+    render(<WordInput positions={ALL} onChange={vi.fn()} />);
+    fireEvent.paste(box(1), { clipboardData: { getData: () => numbered } });
+    for (let i = 0; i < 12; i++) expect(box(i + 1)).toHaveValue(VECTOR[i]);
+    cleanup();
+
+    render(<WordInput positions={[2, 6, 11]} onChange={vi.fn()} />);
+    fireEvent.paste(box(3), { clipboardData: { getData: () => numbered } });
+    expect([box(3), box(7), box(12)].map((b) => (b as HTMLInputElement).value)).toEqual([VECTOR[2], VECTOR[6], VECTOR[11]]);
   });
 
   it('fills only the asked boxes from a 12-word paste in 3-word mode', async () => {
