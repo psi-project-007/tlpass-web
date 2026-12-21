@@ -1,7 +1,16 @@
 import { useState, type FormEvent } from 'react';
 import { Card, ErrorText, Field, PasswordInput, Spinner } from '../components/ui';
 
-export function Unlock({ email, onUnlock, onLogout }: { email: string; onUnlock: (password: string) => Promise<boolean>; onLogout: () => void }) {
+/** What an unlock attempt gives back: true, or how many tries are left before logout (TLP-018). */
+export type UnlockResult = true | { attemptsLeft?: number };
+
+/** "Wrong master password. 3 attempts left." */
+export function wrongPasswordMessage(attemptsLeft?: number): string {
+  if (attemptsLeft === undefined) return 'Wrong master password.';
+  return `Wrong master password. ${attemptsLeft} ${attemptsLeft === 1 ? 'attempt' : 'attempts'} left.`;
+}
+
+export function Unlock({ email, onUnlock, onLogout }: { email: string; onUnlock: (password: string) => Promise<UnlockResult>; onLogout: () => void }) {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -11,11 +20,11 @@ export function Unlock({ email, onUnlock, onLogout }: { email: string; onUnlock:
     if (!password) return;
     setBusy(true);
     setError('');
-    const ok = await onUnlock(password).catch(() => false);
+    const result = await onUnlock(password).catch(() => ({ attemptsLeft: undefined }));
     setBusy(false);
-    if (!ok) {
+    if (result !== true) {
       setPassword('');
-      setError('Wrong master password.');
+      setError(wrongPasswordMessage(result.attemptsLeft));
     }
   };
 
