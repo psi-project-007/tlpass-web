@@ -38,10 +38,12 @@ export async function decryptAll(vaultKey: CryptoKey, userId: string, items: Sto
 export function splitTrash(entries: Entry[], now = new Date()): { active: Entry[]; trash: Entry[] } {
   const active: Entry[] = [];
   const trash: Entry[] = [];
-  const nowIso = now.toISOString();
+  // Compared as times: purgeAt has whole seconds, toISOString milliseconds, so as strings
+  // "12:00:00Z" would still sort after "12:00:00.001Z".
+  const at = now.getTime();
   for (const e of entries) {
     if (!e.deletedAt) active.push(e);
-    else if (!e.purgeAt || e.purgeAt > nowIso) trash.push(e);
+    else if (!e.purgeAt || Date.parse(e.purgeAt) > at) trash.push(e);
   }
   return { active, trash };
 }

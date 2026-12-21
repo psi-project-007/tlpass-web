@@ -270,4 +270,49 @@ describe('Trash', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
     expect(rows().map((r) => r.querySelector('.row-title')!.textContent)).toEqual(['Archived']);
   });
+
+  it('closes an open Trash entry at purgeAt, and a click after it reveals, copies or restores nothing (TPASS-203 AC2)', () => {
+    vi.useFakeTimers();
+    try {
+      const purgeAt = Date.parse('2026-12-21T12:00:00Z');
+      vi.setSystemTime(purgeAt - 1000);
+      const soon = { ...ENTRIES[2], id: 'soon', name: 'Fake Soon Gone', password: 'Secret-Soon-444', purgeAt: '2026-12-21T12:00:00Z' };
+      const acts = actions();
+      const { container } = render(<Vault email="demo@example.test" entries={[...ENTRIES, soon]} actions={acts} />);
+      fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+      fireEvent.click(screen.getByText('Fake Soon Gone', { selector: '.row-title' }));
+      expect(screen.getByTestId('entry-detail')).toHaveTextContent('Fake Soon Gone');
+
+      // The clock passes purgeAt before anything re-renders: Reveal and Restore do nothing, and
+      // the detail and the row close.
+      vi.setSystemTime(purgeAt + 1000);
+      fireEvent.click(screen.getByRole('button', { name: 'Reveal' }));
+      expect(container.innerHTML).not.toContain('Secret-Soon-444');
+      expect(screen.queryByTestId('entry-detail')).toBeNull();
+      expect(screen.queryByText('Fake Soon Gone')).toBeNull();
+      expect(acts.restore).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes an open Trash entry by itself when purgeAt passes', () => {
+    vi.useFakeTimers();
+    try {
+      const purgeAt = Date.parse('2026-12-21T12:00:00Z');
+      vi.setSystemTime(purgeAt - 1000);
+      const soon = { ...ENTRIES[2], id: 'soon', name: 'Fake Soon Gone', password: 'Secret-Soon-444', purgeAt: '2026-12-21T12:00:00Z' };
+      render(<Vault email="demo@example.test" entries={[...ENTRIES, soon]} actions={actions()} />);
+      fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+      fireEvent.click(screen.getByText('Fake Soon Gone', { selector: '.row-title' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reveal' }));
+      expect(screen.getByTestId('entry-detail')).toHaveTextContent('Secret-Soon-444');
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(screen.queryByTestId('entry-detail')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull();
+      expect(rows().map((r) => r.querySelector('.row-title')!.textContent)).toEqual(['Archived']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
