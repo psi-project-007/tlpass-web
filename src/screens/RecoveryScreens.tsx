@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Card, ErrorText, Spinner } from '../components/ui';
 import { WordInput, type WordInputState } from '../recovery/WordInput';
+import { numberedWords } from '../recovery/words';
 
 export const LOSS_WARNING =
   'If you lose both your master password and this recovery key, your passwords cannot be recovered. TLPass cannot reset or rebuild them.';
@@ -8,7 +9,7 @@ export const LOSS_WARNING =
 export function RecoveryKeyShow({ words, onNext }: { words: string[]; onNext: () => void }) {
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
-  const text = words.map((w, i) => `${i + 1}. ${w}`).join('\n');
+  const text = numberedWords(words);
 
   const copy = async () => {
     await navigator.clipboard.writeText(text);
