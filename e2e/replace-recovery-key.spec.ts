@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { logIn, master, signUpToRecoveryKey, signUpToVault, stubBreachCheck, totpCode } from './helpers';
+import { captureApiSession } from './seed';
 
 // TPASS-232 (TLP-040) and TPASS-217 AC2: a new recovery key from Settings, and the vault
 // staying closed until a recovery key is confirmed. Fake data only.
@@ -85,6 +86,7 @@ test('a recovery key setup left before the check keeps the vault closed, and the
     if (/\/items(\?|$)/.test(r.url())) vaultCalls.push(r.status());
   });
   const put = next.waitForResponse((r) => isReplace(r) && r.ok());
+  const session = captureApiSession(next, email);
   await logIn(next, email, key);
   await put;
   await expect(next.getByRole('heading', { name: 'Save your recovery key' })).toBeVisible({ timeout: 30_000 });
@@ -94,10 +96,9 @@ test('a recovery key setup left before the check keeps the vault closed, and the
   expect(vaultCalls).toEqual([]);
 
   // The API itself refuses the vault until the check is done.
-  const direct = await next.evaluate(async (mail) => {
-    const res = await fetch('http://127.0.0.1:8787/items', { headers: { 'x-local-user': mail } });
-    return { status: res.status, body: await res.json() };
-  }, email);
+  const api = await session;
+  const res = await fetch(`${api.base}/items`, { headers: api.headers });
+  const direct = { status: res.status, body: await res.json() };
   expect(direct).toEqual({ status: 403, body: { error: 'recovery_unconfirmed' } });
   vaultCalls.length = 0;
 
@@ -105,6 +106,9 @@ test('a recovery key setup left before the check keeps the vault closed, and the
   await expect(next.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
   expect(vaultCalls.length).toBeGreaterThan(0);
   expect(vaultCalls.every((s) => s === 200)).toBe(true);
+  // And the same sign-in now reads the vault from the API.
+  const after = await fetch(`${api.base}/items`, { headers: api.headers });
+  expect(after.status).toBe(200);
   await context.close();
   await offline.close();
 });
