@@ -60,3 +60,8 @@ export function resolveWord(list: readonly string[], typed: string): { word: str
   if (t.length >= 4 && candidates.length === 1) return { word: candidates[0], unknown: false };
   return { word: null, unknown: candidates.length === 0 };
 }
+
+/** The recovery key as "Copy words" puts it on the clipboard: one numbered word per line. */
+export function numberedWords(words: string[]): string {
+  return words.map((w, i) => `${i + 1}. ${w}`).join('\n');
+}
