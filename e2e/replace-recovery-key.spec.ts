@@ -106,6 +106,9 @@ test('a recovery key setup left before the check keeps the vault closed, and the
   await expect(next.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
   expect(vaultCalls.length).toBeGreaterThan(0);
   expect(vaultCalls.every((s) => s === 200)).toBe(true);
+  // And the same sign-in now reads the vault from the API.
+  const after = await fetch(`${api.base}/items`, { headers: api.headers });
+  expect(after.status).toBe(200);
   await context.close();
   await offline.close();
 });
