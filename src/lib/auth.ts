@@ -108,6 +108,8 @@ export async function totpMatches(secret: string, code: string, now = Date.now()
  */
 export class OfflineAuth implements AuthClient {
   private current: string | null = null;
+  /** A new id per sign-in, sent as X-Local-Session: cmd/local's stand-in for origin_jti (TLP-009). */
+  private session = '';
 
   /**
    * The test accounts live in localStorage, like Cognito's user list, so they outlive the page
@@ -170,13 +172,14 @@ export class OfflineAuth implements AuthClient {
       await this.trigger('postauth', { email });
       this.save(email, { ...account, mfa: true });
       this.current = email;
+      this.session = crypto.randomUUID();
     };
     return account.mfa ? { kind: 'mfa', submit } : { kind: 'mfaSetup', secret: OFFLINE_TOTP_SECRET, submit };
   }
 
   async idToken() {
     if (!this.current) throw new AuthError('expired');
-    return `offline:${this.current}`;
+    return `offline:${this.current}#${this.session}`;
   }
 
   /** Matches cmd/local, which derives the user id from the email. */

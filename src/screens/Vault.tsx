@@ -7,6 +7,11 @@ import { filterEntries, isSearchShortcut } from '../vault/filter';
 import { splitTrash } from '../vault/load';
 import { useReveal } from '../vault/reveal';
 import { createCopier } from '../vault/copy';
+import { ConflictError, type ChooseFn } from '../vault/save';
+import { ConflictDialog } from '../vault/ConflictDialog';
+import { History } from '../vault/History';
+import { pruneHistory } from '../vault/entry';
+import type { Conflict, MergeField, Side } from '../vault/merge';
 import { linkOf } from '../vault/links';
 import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
 
@@ -14,7 +19,8 @@ type View = Category | 'All' | 'Trash';
 
 export interface VaultActions {
   add: (data: EntryData) => Promise<void>;
-  update: (entry: Entry, data: EntryData) => Promise<void>;
+  /** Saves an edit; `choose` opens the merge screen when another device changed the same fields (TLP-028). */
+  update: (entry: Entry, data: EntryData, choose: ChooseFn) => Promise<void>;
   trash: (entry: Entry) => Promise<void>;
   restore: (entry: Entry) => Promise<void>;
   remove: (entry: Entry) => Promise<void>;
@@ -74,6 +80,9 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   const [sort, setSort] = useState<SortOrder>(() => loadSortOrder());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [editing, setEditing] = useState<Entry | 'new' | null>(null);
+  // The merge screen waits on the person's picks; the save resumes with them (TPASS-200).
+  const [merging, setMerging] = useState<{ conflicts: Conflict[]; done: (picks: Partial<Record<MergeField, Side>> | null) => void } | null>(null);
+  const choose: ChooseFn = (conflicts) => new Promise((done) => setMerging({ conflicts, done }));
   const [showGenerator, setShowGenerator] = useState(false);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | undefined>(undefined);
@@ -141,6 +150,10 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   };
 
   const selected = entries.find((e) => e.id === selectedId) ?? null;
+  // Only history within the 30-day rule is shown or copied, also when the entry still holds an
+  // older item (its clean-up save failed, or the 30 days ended while the vault was open, TPASS-205).
+  const selectedHistory = selected?.history;
+  const liveHistory = useMemo(() => pruneHistory(selectedHistory), [selectedHistory]);
   const [revealed, toggleReveal] = useReveal(selectedId);
 
   const counts = (c: View) =>
@@ -165,6 +178,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
       tools={
         <>
           <button className="secondary" onClick={() => setShowGenerator(!showGenerator)}>Generator</button>
+          <button className="secondary" onClick={() => run(actions.reload)} title="Load the latest changes from your other devices">Refresh</button>
           <button className="secondary" onClick={actions.openImport}>Import</button>
           <button className="secondary" onClick={actions.openSettings}>Settings</button>
         </>
@@ -267,6 +281,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                   <button className="secondary btn-sm" aria-label="Copy password" onClick={() => copy(selected.password, 'Password', selected)}>Copy</button>
                 </span>
               </div>
+              <History key={selected.id} items={liveHistory} onCopy={(p) => copy(p, 'Password')} />
               {selected.notes && (
                 <div className="kv notes">
                   <span className="k">Notes</span>
@@ -309,15 +324,29 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
           onCopy={copy}
           onCancel={() => setEditing(null)}
           onSave={async (data) => {
-            if (editing === 'new') {
-              await actions.add(data);
-              notify('Entry saved.');
-            } else {
-              await actions.update(editing, data);
-              notify('Changes saved.');
+            try {
+              if (editing === 'new') {
+                await actions.add(data);
+                notify('Entry saved.');
+              } else {
+                await actions.update(editing, data, choose);
+                notify('Changes saved.');
+              }
+            } catch (err) {
+              // The form was based on an old copy: close it, so the change is made again on the latest one.
+              if (!(err instanceof ConflictError)) throw err;
+              notify(err.message, 8000);
             }
             setEditing(null);
           }}
+        />
+      )}
+
+      {merging && (
+        <ConflictDialog
+          conflicts={merging.conflicts}
+          onSave={(picks) => { merging.done(picks); setMerging(null); }}
+          onCancel={() => { merging.done(null); setMerging(null); }}
         />
       )}
 
