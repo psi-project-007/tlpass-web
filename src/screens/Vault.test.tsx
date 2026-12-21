@@ -58,6 +58,17 @@ describe('entry list', () => {
     expect((screen.getByLabelText('Sort by') as HTMLSelectElement).value).toBe('changed');
   });
 
+  it('reports a failed Refresh on screen (web #40 review)', async () => {
+    const a = actions();
+    a.reload = vi.fn(async () => {
+      throw new Error('Could not refresh. Check your connection and try again.');
+    });
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={a} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('Could not refresh. Check your connection and try again.')).toBeInTheDocument();
+    expect(a.reload).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a guide to add the first entry when the vault is empty', () => {
     render(<Vault email="demo@example.test" entries={[]} actions={actions()} />);
     expect(screen.getByRole('heading', { name: 'Your vault is empty' })).toBeTruthy();
