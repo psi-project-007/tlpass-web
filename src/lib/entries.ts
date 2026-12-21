@@ -17,6 +17,12 @@ export const PRIORITY: Record<Category, Priority> = {
   Other: 'low',
 };
 
+/** A previous password and when it was replaced (TLP-030). Kept inside the encrypted blob. */
+export interface HistoryItem {
+  password: string;
+  replacedAt: string;
+}
+
 /** Everything inside the encrypted blob. */
 export interface EntryData {
   name: string;
@@ -26,6 +32,7 @@ export interface EntryData {
   notes: string;
   category: Category;
   lastUsedAt?: string;
+  history?: HistoryItem[];
 }
 
 /** A decrypted entry plus the plain fields the server keeps. */
@@ -60,6 +67,7 @@ export const pickData = (d: EntryData): EntryData => ({
   notes: d.notes,
   category: d.category,
   ...(d.lastUsedAt ? { lastUsedAt: d.lastUsedAt } : {}),
+  ...(d.history?.length ? { history: d.history.map(({ password, replacedAt }) => ({ password, replacedAt })) } : {}),
 });
 
 /** What the server stores for an entry: the encrypted blob plus the plain fields it needs. */
