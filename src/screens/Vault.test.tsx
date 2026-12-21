@@ -208,7 +208,7 @@ describe('edit conflicts', () => {
   });
 
   it('shows the password history in the entry view', () => {
-    const withHistory = [entry('Fake Mail', { password: 'Fake-Now', history: [{ password: 'Fake-Before', replacedAt: '2026-12-17T00:00:00Z' }] })];
+    const withHistory = [entry('Fake Mail', { password: 'Fake-Now', history: [{ password: 'Fake-Before', replacedAt: new Date(Date.now() - 86_400_000).toISOString() }] })];
     render(<Vault email="demo@example.test" entries={withHistory} actions={actions()} />);
     fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
     expect(screen.getByTestId('password-history')).toBeInTheDocument();
