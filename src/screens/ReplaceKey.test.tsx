@@ -42,15 +42,7 @@ vi.mock('../lib/api', () => {
   return {
     ApiError,
     setUnauthorizedHandler: () => undefined,
-    api: {
-      prelogin: m.prelogin,
-      startSession: m.startSession,
-      getProfile: m.getProfile,
-      listItems: m.listItems,
-      endSession: m.endSession,
-      reportUnlockFailed: vi.fn(async () => ({ count: 1 })),
-      reportUnlockSucceeded: vi.fn(async () => undefined),
-    },
+    api: { prelogin: m.prelogin, startSession: m.startSession, getProfile: m.getProfile, listItems: m.listItems, endSession: m.endSession },
   };
 });
 vi.mock('../lib/keys', () => ({ deriveKeys: m.deriveKeys, createVault: vi.fn() }));
