@@ -57,7 +57,13 @@ export function WordInput({ positions, onChange, autoFocus }: {
   const set = (i: number, value: string) => setTyped((t) => t.map((v, j) => (j === i ? value : v)));
 
   const paste = (e: ClipboardEvent<HTMLInputElement>) => {
-    const parts = e.clipboardData.getData('text').trim().split(/\s+/);
+    // "Copy words" numbers each line ("1. word"); the numbers are dropped, so a copied key
+    // pastes straight back (TPASS-219).
+    const parts = e.clipboardData
+      .getData('text')
+      .split(/\s+/)
+      .map((t) => t.replace(/^\d+[.):]*/, ''))
+      .filter(Boolean);
     if (parts.length !== 12) return;
     e.preventDefault();
     setTyped(positions.map((p) => parts[p]));
