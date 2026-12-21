@@ -53,12 +53,19 @@ jobs:
             case "$key" in
               ApiUrl) echo "VITE_API_URL=$value" ;;
               UserPoolId) echo "VITE_USER_POOL_ID=$value" ;;
-              UserPoolClientId) echo "VITE_USER_POOL_CLIENT_ID=$value" ;;
+              # The app client with a secret that only the API's sign-in proxy holds (DEC-037);
+              # UserPoolClientId is the older public client, kept for portals built before it.
+              SigninClientId) echo "VITE_USER_POOL_CLIENT_ID=$value" ;;
               AppBucket) echo "APP_BUCKET=$value" ;;
               DistributionId) echo "DISTRIBUTION_ID=$value" ;;
               AppUrl) echo "APP_URL=$value" ;;
             esac
           done >> "$GITHUB_ENV"
+
+      # This portal signs in through the API's sign-in proxy, so the stack must have the
+      # signin client (tlpass-infra #22) before it is deployed.
+      - name: Check the sign-in client
+        run: test -n "$VITE_USER_POOL_CLIENT_ID" || { echo "::error::stack output SigninClientId missing; deploy tlpass-infra first"; exit 1; }
 
       - run: npm run build
 
