@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
-import { ApiError, api, type Profile, type StoredItem } from './lib/api';
+import { ApiError, api, setUnauthorizedHandler, type Profile, type StoredItem } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
@@ -17,6 +17,7 @@ import { ImportScreen } from './vault/Import';
 import { ImportStoppedError, runImport } from './import/run';
 import { DEFAULT_AUTO_LOCK_MINUTES, useIdleLock } from './vault/idleLock';
 import { useSleepLock } from './vault/sleepLock';
+import { SessionsScreen } from './vault/Sessions';
 import { cursorAfterLoad, mergeChanges, mergeFullRead, replaceIfNewer, startPolling, syncOnce } from './vault/sync';
 import { announceUnlock, listenToTabs, requestKey } from './vault/tabs';
 import { SettingsScreen } from './vault/Settings';
@@ -35,6 +36,7 @@ type Screen =
   | { name: 'locked' }
   | { name: 'vault' }
   | { name: 'settings' }
+  | { name: 'sessions' }
   | { name: 'import' };
 
 /**
@@ -73,6 +75,7 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   locked: '/unlock',
   vault: '/vault',
   settings: '/settings',
+  sessions: '/settings/sessions',
   import: '/import',
 };
 
@@ -404,6 +407,18 @@ export function App() {
     [lockTab, openSharedKey],
   );
 
+  // TPASS-154: any 401 from a signed-in API call means this sign-in has ended (for example from
+  // the sessions list on another device), so the portal logs out. Once per page.
+  const endedOnce = useRef(false);
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      if (endedOnce.current) return;
+      endedOnce.current = true;
+      void logout();
+    });
+    return () => setUnauthorizedHandler(() => undefined);
+  }, [logout]);
+
   // Another tab logged out: this one ends its own sign-in too, without announcing it again.
   useEffect(() => onLogoutElsewhere(() => void logout(false)), [logout]);
 
@@ -634,7 +649,7 @@ export function App() {
     else navigate(PATHS[current.name], { replace: true });
   }, [location.pathname, navigate]);
 
-  const unlocked = screen.name === 'vault' || screen.name === 'settings' || screen.name === 'import';
+  const unlocked = screen.name === 'vault' || screen.name === 'settings' || screen.name === 'sessions' || screen.name === 'import';
 
   /**
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
@@ -772,6 +787,24 @@ export function App() {
             settings={settings ?? { autoLockMinutes: DEFAULT_AUTO_LOCK_MINUTES, lockOnSleep: true }}
             onSave={saveSettings}
             onBack={() => setScreen({ name: 'vault' })}
+            onSessions={() => setScreen({ name: 'sessions' })}
+            onLock={lock}
+            onLogout={() => void logout()}
+          />
+          {idleWarning}
+        </>
+      );
+    case 'sessions':
+      return (
+        <>
+          <SessionsScreen
+            email={email}
+            load={api.listSessions}
+            endOne={(id) => api.endOneSession(id)}
+            endOthers={async () => {
+              await api.endOtherSessions();
+            }}
+            onBack={() => setScreen({ name: 'settings' })}
             onLock={lock}
             onLogout={() => void logout()}
           />

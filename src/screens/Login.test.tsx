@@ -37,6 +37,7 @@ vi.mock('../lib/api', () => {
   }
   return {
     ApiError,
+    setUnauthorizedHandler: () => undefined,
     api: { prelogin: m.prelogin, startSession: m.startSession, getProfile: m.getProfile, listItems: m.listItems },
   };
 });

@@ -14,6 +14,7 @@ export function SettingsScreen({
   settings,
   onSave,
   onBack,
+  onSessions,
   onLock,
   onLogout,
 }: {
@@ -21,6 +22,8 @@ export function SettingsScreen({
   settings: Settings;
   onSave: (next: Settings) => Promise<void>;
   onBack: () => void;
+  /** Opens /settings/sessions (TLP-009). */
+  onSessions?: () => void;
   onLock: () => void;
   onLogout: () => void;
 }) {
@@ -80,6 +83,13 @@ export function SettingsScreen({
             </p>
           )}
         </section>
+        {onSessions && (
+          <section className="panel" aria-labelledby="sessions-heading">
+            <h2 id="sessions-heading">Sessions</h2>
+            <p className="muted small">See where your account is logged in and end any session you do not trust.</p>
+            <button className="secondary" onClick={onSessions}>See active sessions</button>
+          </section>
+        )}
       </main>
     </VaultLayout>
   );
