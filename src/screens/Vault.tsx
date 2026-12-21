@@ -10,6 +10,7 @@ import { createCopier } from '../vault/copy';
 import { ConflictError, type ChooseFn } from '../vault/save';
 import { ConflictDialog } from '../vault/ConflictDialog';
 import { History } from '../vault/History';
+import { pruneHistory } from '../vault/entry';
 import type { Conflict, MergeField, Side } from '../vault/merge';
 import { linkOf } from '../vault/links';
 import { SORTS, loadSortOrder, saveSortOrder, sortEntries, type SortOrder } from '../vault/sort';
@@ -149,6 +150,10 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
   };
 
   const selected = entries.find((e) => e.id === selectedId) ?? null;
+  // Only history within the 30-day rule is shown or copied, also when the entry still holds an
+  // older item (its clean-up save failed, or the 30 days ended while the vault was open, TPASS-205).
+  const selectedHistory = selected?.history;
+  const liveHistory = useMemo(() => pruneHistory(selectedHistory), [selectedHistory]);
   const [revealed, toggleReveal] = useReveal(selectedId);
 
   const counts = (c: View) =>
@@ -276,7 +281,7 @@ export function Vault({ email, entries, actions }: { email: string; entries: Ent
                   <button className="secondary btn-sm" aria-label="Copy password" onClick={() => copy(selected.password, 'Password', selected)}>Copy</button>
                 </span>
               </div>
-              <History key={selected.id} items={selected.history ?? []} onCopy={(p) => copy(p, 'Password')} />
+              <History key={selected.id} items={liveHistory} onCopy={(p) => copy(p, 'Password')} />
               {selected.notes && (
                 <div className="kv notes">
                   <span className="k">Notes</span>

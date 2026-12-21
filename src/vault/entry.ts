@@ -44,3 +44,11 @@ export function prunedEntry<T extends EntryData>(entry: T, now: Date = new Date(
   const history = pruneHistory(entry.history, now);
   return same(history, entry.history) ? null : { ...entry, history };
 }
+
+/**
+ * The entries as the vault shows and saves them: history past the 30-day rule is dropped
+ * locally at once (TPASS-205), whether or not saving the pruned copies back succeeds.
+ */
+export function withinHistoryRule<T extends EntryData>(entries: T[], now: Date = new Date()): T[] {
+  return entries.map((e) => prunedEntry(e, now) ?? e);
+}

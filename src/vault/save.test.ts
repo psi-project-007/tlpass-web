@@ -2,6 +2,7 @@ import { createVaultKey } from '@psi-project-007/tlpass-crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, type StoredItem } from '../lib/api';
 import { decryptItem, emptyEntry, toRecord, type Entry, type EntryData } from '../lib/entries';
+import { withinHistoryRule } from './entry';
 import { ConflictError, MAX_MERGE_ROUNDS, TOUCH_DEBOUNCE_MS, editBase, saveEdit, savePrunedHistory, touchDebouncer, touchLastUsed } from './save';
 
 // TPASS-195: save 'last used' without conflicts. Fake data only.
@@ -182,5 +183,30 @@ describe('savePrunedHistory', () => {
     expect(srv.updateItem).toHaveBeenCalledOnce();
     expect(srv.updateItem.mock.calls[0][0]).toMatchObject({ version: 5, lastChangedAt: '2026-12-10T00:00:00Z' });
     expect(saved[0].history).toEqual([{ password: 'Fake-Kept', replacedAt: '2026-12-10T00:00:00Z' }]);
+  });
+
+  it('keeps an expired password out of the shown entry and the next usage save when the clean-up save fails (TPASS-205 AC2)', async () => {
+    const key = await createVaultKey();
+    const id = crypto.randomUUID();
+    const now = new Date('2026-12-21T00:00:00Z');
+    const stale = { ...DATA, history: [{ password: 'Fake-Expired', replacedAt: '2026-11-20T00:00:00Z' }, { password: 'Fake-Recent', replacedAt: '2026-12-20T00:00:00Z' }] };
+    const item = await stored(key, id, stale, 2, '2026-12-20T00:00:00Z');
+    const entry = await decryptItem(key, USER, item);
+    const failing = vi.fn(async () => {
+      throw new ApiError(503, 'unavailable', {});
+    });
+    expect(await savePrunedHistory({ vaultKey: key, userId: USER, updateItem: failing }, [entry], now)).toEqual([]);
+
+    // What the vault shows does not wait for that save.
+    const [shown] = withinHistoryRule([entry], now);
+    expect(shown.history).toEqual([{ password: 'Fake-Recent', replacedAt: '2026-12-20T00:00:00Z' }]);
+
+    // A later usage save, even from a copy that still holds the expired item, leaves it out.
+    const srv = server(item);
+    const saved = await touchLastUsed({ vaultKey: key, userId: USER, updateItem: srv.updateItem }, entry, '2026-12-21T00:00:00Z', now);
+    const sent = await decryptItem(key, USER, { ...item, ...srv.updateItem.mock.calls[0][0] });
+    expect(JSON.stringify(sent)).not.toContain('Fake-Expired');
+    expect(saved.history).toEqual([{ password: 'Fake-Recent', replacedAt: '2026-12-20T00:00:00Z' }]);
+    expect(saved.lastUsedAt).toBe('2026-12-21T00:00:00Z');
   });
 });

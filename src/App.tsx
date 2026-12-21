@@ -8,6 +8,7 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
+import { withinHistoryRule } from './vault/entry';
 import { ConflictError, editBase, saveEdit, savePrunedHistory, touchDebouncer, touchLastUsed } from './vault/save';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
@@ -174,7 +175,8 @@ export function App() {
     const before = vaultStore.getSnapshot().entries;
     const items = await api.listItems();
     const { entries } = await decryptAll(key, userId.current, items);
-    vaultStore.setEntries(key, (now) => mergeFullRead(before, now, entries, deletedForGood(key)));
+    // Expired history leaves the shown entries at once; saving the pruned copies back may fail.
+    vaultStore.setEntries(key, (now) => mergeFullRead(before, now, withinHistoryRule(entries), deletedForGood(key)));
     // The server's cursor was taken before the first page, so an edit saved on another device to
     // a page already read comes with the first poll. Without one (an older API), the newest change
     // read less the settle window.
@@ -679,7 +681,7 @@ export function App() {
       if (vaultStore.key !== key) return false;
       const ids = deletedForGood(key);
       for (const id of gone) ids.set(id, Infinity);
-      vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
+      vaultStore.setEntries(key, (all) => mergeChanges(all, withinHistoryRule(changed), gone, ids));
       return true;
     };
     try {

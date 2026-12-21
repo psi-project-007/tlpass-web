@@ -26,11 +26,14 @@ const later = (a?: string, b?: string) => ((a ?? '') > (b ?? '') ? a : b);
  * Records that the entry's password was used (TLP-027): re-encrypts it with a new lastUsedAt and
  * saves with the version it was read at. On a version clash it takes the latest copy, keeps the
  * later of the two lastUsedAt values and saves once more, without any message. lastChangedAt
- * and every other field come from the copy being saved, so only lastUsedAt changes.
+ * and every other field come from the copy being saved, so only lastUsedAt changes (and history
+ * past the 30-day rule is left out).
  */
-export async function touchLastUsed(deps: SaveDeps, entry: Entry, at: string = nowStamp()): Promise<Entry> {
+export async function touchLastUsed(deps: SaveDeps, entry: Entry, at: string = nowStamp(), now: Date = new Date()): Promise<Entry> {
   const saveFrom = async (base: Entry, usedAt: string) => {
-    const record = await toRecord(deps.vaultKey, deps.userId, base.id, { ...base, lastUsedAt: usedAt }, base.lastChangedAt);
+    // History past the 30-day rule is never saved again, even if its own clean-up failed (TPASS-205).
+    const data = prunedEntry(base, now) ?? base;
+    const record = await toRecord(deps.vaultKey, deps.userId, base.id, { ...data, lastUsedAt: usedAt }, base.lastChangedAt);
     return decryptItem(deps.vaultKey, deps.userId, await deps.updateItem({ ...record, version: base.version }));
   };
   try {
