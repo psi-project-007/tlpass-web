@@ -71,6 +71,7 @@ test('changes reach a second session on refresh, within a minute while open, and
   // AC2 and TLP-029 AC5: a move to Trash shows on the open, visible page within 70 seconds.
   const trashedAt = Date.now();
   await page.getByRole('button', { name: 'Move to Trash' }).click();
+  await page.getByRole('alertdialog', { name: 'Move to Trash?' }).getByRole('button', { name: 'Move to Trash' }).click();
   await expect(row(other, 'Fake Sync Mail edited')).toHaveCount(0, { timeout: 70_000 });
   await other.getByRole('button', { name: /^Trash/ }).click();
   await expect(row(other, 'Fake Sync Mail edited')).toBeVisible();
@@ -98,10 +99,12 @@ test('changes reach a second session on refresh, within a minute while open, and
   await page.getByRole('button', { name: /^All entries/ }).click();
   await page.locator('.row', { hasText: 'Fake Sync Mail edited' }).click();
   await page.getByRole('button', { name: 'Move to Trash' }).click();
+  await page.getByRole('alertdialog', { name: 'Move to Trash?' }).getByRole('button', { name: 'Move to Trash' }).click();
   await expect(row(other, 'Fake Sync Mail edited')).toBeVisible({ timeout: 70_000 });
   await page.getByRole('button', { name: /^Trash/ }).click();
   await page.locator('.row', { hasText: 'Fake Sync Mail edited' }).click();
   await page.getByRole('button', { name: 'Delete for good' }).click();
+  await page.getByRole('alertdialog', { name: 'Delete for good?' }).getByRole('button', { name: 'Delete for good' }).click();
   await expect(page.getByText('Entry deleted for good.')).toBeVisible();
   await expect(row(other, 'Fake Sync Mail edited')).toHaveCount(0, { timeout: 70_000 });
   await other.context().close();
@@ -117,6 +120,7 @@ test('an entry restored elsewhere survives Empty Trash from a stale Trash view',
   await addEntry(page, 'Fake Restored Elsewhere');
   await page.locator('.row', { hasText: 'Fake Restored Elsewhere' }).click();
   await page.getByRole('button', { name: 'Move to Trash' }).click();
+  await page.getByRole('alertdialog', { name: 'Move to Trash?' }).getByRole('button', { name: 'Move to Trash' }).click();
   await page.getByRole('button', { name: /^Trash/ }).click();
   await expect(row(page, 'Fake Restored Elsewhere')).toBeVisible();
 
@@ -134,6 +138,7 @@ test('an entry restored elsewhere survives Empty Trash from a stale Trash view',
 
   // This page has not polled since: its Trash still lists the entry.
   await page.getByRole('button', { name: 'Empty Trash' }).click();
+  await page.getByRole('alertdialog', { name: 'Empty Trash?' }).getByRole('button', { name: 'Empty Trash' }).click();
   await expect(page.getByText('Trash emptied.')).toBeVisible();
   // Becoming visible again polls at once.
   await setHidden(page, true);

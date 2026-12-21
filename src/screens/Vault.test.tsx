@@ -186,3 +186,168 @@ describe('copy buttons', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 });
+
+describe('edit conflicts', () => {
+  it('opens the merge screen over the form and passes the picks back to the save', async () => {
+    const acts = actions();
+    let picks: unknown;
+    acts.update = vi.fn(async (_entry, _data, choose) => {
+      picks = await choose([{ field: 'notes', mine: 'note mine', theirs: 'note theirs' }]);
+    });
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Edit entry' })).getByRole('button', { name: 'Save' }));
+    const merge = await screen.findByRole('dialog', { name: 'Merge changes' });
+    fireEvent.click(within(merge).getAllByRole('radio')[1]);
+    fireEvent.click(within(merge).getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit entry' })).toBeNull());
+    expect(picks).toEqual({ notes: 'theirs' });
+    expect(screen.queryByRole('dialog', { name: 'Merge changes' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toMatch(/Changes saved/);
+  });
+
+  it('shows the password history in the entry view', () => {
+    const withHistory = [entry('Fake Mail', { password: 'Fake-Now', history: [{ password: 'Fake-Before', replacedAt: new Date(Date.now() - 86_400_000).toISOString() }] })];
+    render(<Vault email="demo@example.test" entries={withHistory} actions={actions()} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    expect(screen.getByTestId('password-history')).toBeInTheDocument();
+    expect(screen.getByTestId('entry-detail')).not.toHaveTextContent('Fake-Before');
+  });
+
+  it('closes the form and says to make the change again when another device saved first', async () => {
+    const acts = actions();
+    const { ConflictError } = await import('../vault/save');
+    acts.update = vi.fn().mockRejectedValue(new ConflictError());
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit entry' })).toBeNull());
+    expect(screen.getByRole('status').textContent).toMatch(/changed on another device/);
+  });
+});
+
+describe('Trash', () => {
+  const confirmIn = (title: string) => screen.getByRole('alertdialog', { name: title });
+
+  it('asks before moving to Trash, and Cancel does nothing', async () => {
+    const acts = actions();
+    acts.trash = vi.fn().mockResolvedValue(undefined);
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByText('Fake Mail', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }));
+    fireEvent.click(within(confirmIn('Move to Trash?')).getByRole('button', { name: 'Cancel' }));
+    expect(acts.trash).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }));
+    fireEvent.click(within(confirmIn('Move to Trash?')).getByRole('button', { name: 'Move to Trash' }));
+    await vi.waitFor(() => expect(acts.trash).toHaveBeenCalledWith(ENTRIES[0]));
+  });
+
+  it('asks before deleting for good and before emptying Trash, and shows days left', async () => {
+    const acts = actions();
+    acts.remove = vi.fn().mockResolvedValue(undefined);
+    acts.emptyTrash = vi.fn().mockResolvedValue(undefined);
+    render(<Vault email="demo@example.test" entries={ENTRIES} actions={acts} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+    expect(rows()[0].textContent).toMatch(/Archived\d+ days left/);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Empty Trash' }));
+    expect(acts.emptyTrash).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmIn('Empty Trash?')).getByRole('button', { name: 'Empty Trash' }));
+    await vi.waitFor(() => expect(acts.emptyTrash).toHaveBeenCalledOnce());
+
+    fireEvent.click(screen.getByText('Archived', { selector: '.row-title' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete for good' }));
+    expect(acts.remove).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmIn('Delete for good?')).getByRole('button', { name: 'Delete for good' }));
+    await vi.waitFor(() => expect(acts.remove).toHaveBeenCalledWith(ENTRIES[2]));
+  });
+
+  it('hides a Trash entry past purgeAt', () => {
+    const expired = { ...ENTRIES[2], id: 'expired', name: 'Expired', purgeAt: '2026-01-01T00:00:00Z' };
+    render(<Vault email="demo@example.test" entries={[...ENTRIES, expired]} actions={actions()} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+    expect(rows().map((r) => r.querySelector('.row-title')!.textContent)).toEqual(['Archived']);
+  });
+
+  it('closes an open Trash entry at purgeAt, and a click after it reveals, copies or restores nothing (TPASS-203 AC2)', () => {
+    vi.useFakeTimers();
+    try {
+      const purgeAt = Date.parse('2026-12-21T12:00:00Z');
+      vi.setSystemTime(purgeAt - 1000);
+      const soon = { ...ENTRIES[2], id: 'soon', name: 'Fake Soon Gone', password: 'Secret-Soon-444', purgeAt: '2026-12-21T12:00:00Z' };
+      const acts = actions();
+      const { container } = render(<Vault email="demo@example.test" entries={[...ENTRIES, soon]} actions={acts} />);
+      fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+      fireEvent.click(screen.getByText('Fake Soon Gone', { selector: '.row-title' }));
+      expect(screen.getByTestId('entry-detail')).toHaveTextContent('Fake Soon Gone');
+
+      // The clock passes purgeAt before anything re-renders: Reveal and Restore do nothing, and
+      // the detail and the row close.
+      vi.setSystemTime(purgeAt + 1000);
+      fireEvent.click(screen.getByRole('button', { name: 'Reveal' }));
+      expect(container.innerHTML).not.toContain('Secret-Soon-444');
+      expect(screen.queryByTestId('entry-detail')).toBeNull();
+      expect(screen.queryByText('Fake Soon Gone')).toBeNull();
+      expect(acts.restore).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes a pending Delete for good at purgeAt, and a confirm after it deletes nothing (TPASS-203 AC2)', () => {
+    vi.useFakeTimers();
+    try {
+      const purgeAt = Date.parse('2026-12-21T12:00:00Z');
+      const soon = { ...ENTRIES[2], id: 'soon', name: 'Fake Soon Gone', purgeAt: '2026-12-21T12:00:00Z' };
+      const open = () => {
+        cleanup();
+        vi.setSystemTime(purgeAt - 1000);
+        const acts = actions();
+        render(<Vault email="demo@example.test" entries={[...ENTRIES, soon]} actions={acts} />);
+        fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+        fireEvent.click(screen.getByText('Fake Soon Gone', { selector: '.row-title' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Delete for good' }));
+        expect(confirmIn('Delete for good?')).toHaveTextContent('Fake Soon Gone');
+        return acts;
+      };
+
+      // Left open past purgeAt: the dialog closes with the entry.
+      let acts = open();
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(acts.remove).not.toHaveBeenCalled();
+
+      // Confirmed after purgeAt, before anything re-renders: nothing is deleted.
+      acts = open();
+      vi.setSystemTime(purgeAt + 1000);
+      fireEvent.click(within(confirmIn('Delete for good?')).getByRole('button', { name: 'Delete for good' }));
+      expect(acts.remove).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      expect(screen.queryByText('Fake Soon Gone')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes an open Trash entry by itself when purgeAt passes', () => {
+    vi.useFakeTimers();
+    try {
+      const purgeAt = Date.parse('2026-12-21T12:00:00Z');
+      vi.setSystemTime(purgeAt - 1000);
+      const soon = { ...ENTRIES[2], id: 'soon', name: 'Fake Soon Gone', password: 'Secret-Soon-444', purgeAt: '2026-12-21T12:00:00Z' };
+      render(<Vault email="demo@example.test" entries={[...ENTRIES, soon]} actions={actions()} />);
+      fireEvent.click(screen.getByRole('button', { name: /^Trash/ }));
+      fireEvent.click(screen.getByText('Fake Soon Gone', { selector: '.row-title' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Reveal' }));
+      expect(screen.getByTestId('entry-detail')).toHaveTextContent('Secret-Soon-444');
+      act(() => void vi.advanceTimersByTime(2000));
+      expect(screen.queryByTestId('entry-detail')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Restore' })).toBeNull();
+      expect(rows().map((r) => r.querySelector('.row-title')!.textContent)).toEqual(['Archived']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

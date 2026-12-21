@@ -16,7 +16,8 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys } from './lib/keys';
 import { decryptAll } from './vault/load';
-import { editBase, touchDebouncer, touchLastUsed } from './vault/save';
+import { withinHistoryRule } from './vault/entry';
+import { ConflictError, editBase, saveEdit, savePrunedHistory, touchDebouncer, touchLastUsed } from './vault/save';
 import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow } from './screens/RecoveryScreens';
 import { MasterPasswordChange } from './screens/MasterPasswordChange';
@@ -210,11 +211,18 @@ export function App() {
     const before = vaultStore.getSnapshot().entries;
     const items = await api.listItems();
     const { entries } = await decryptAll(key, userId.current, items);
-    vaultStore.setEntries(key, (now) => mergeFullRead(before, now, entries, deletedForGood(key)));
+    // Expired history leaves the shown entries at once; saving the pruned copies back may fail.
+    vaultStore.setEntries(key, (now) => mergeFullRead(before, now, withinHistoryRule(entries), deletedForGood(key)));
     // The server's cursor was taken before the first page, so an edit saved on another device to
     // a page already read comes with the first poll. Without one (an older API), the newest change
     // read less the settle window.
     syncCursor.current = items.cursor ?? cursorAfterLoad(items);
+    // Old passwords past 30 days leave the history on unlock (TPASS-205), saved in the background.
+    void savePrunedHistory({ vaultKey: key, userId: userId.current, updateItem: api.updateItem }, entries).then((saved) => {
+      if (!saved.length || vaultStore.key !== key) return;
+      const byId = new Map(saved.map((e) => [e.id, e]));
+      vaultStore.setEntries(key, (all) => all.map((e) => (byId.get(e.id)?.version ?? 0) > e.version ? byId.get(e.id)! : e));
+    });
   }, []);
 
   /**
@@ -757,9 +765,9 @@ export function App() {
         setEmailVerified(false);
         throw new Error('Verify your email before saving entries: enter the code from your email at the top of the vault.');
       }
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ConflictError || (err instanceof ApiError && err.status === 409)) {
         await loadEntries();
-        throw new Error('This entry was changed on another device. The latest version is loaded; make your change again.');
+        throw err instanceof ConflictError ? err : new ConflictError();
       }
       if (err instanceof AuthError) {
         await logout();
@@ -777,14 +785,16 @@ export function App() {
 
   const actions: VaultActions = {
     add: (data) => conflictAware(() => save(crypto.randomUUID(), data)),
-    update: (entry, data) =>
+    update: (entry, data, choose) =>
       conflictAware(async () => {
         // A 'last used' save from a copy in this tab is not a conflict with this edit.
         await pendingTouch.current.get(entry.id);
         const latest = vaultStore.getSnapshot().entries.find((e) => e.id === entry.id);
         const { version, lastUsedAt } = editBase(entry, latest);
         const withUse = lastUsedAt ? { ...data, lastUsedAt } : data;
-        await save(entry.id, withUse, version, data.password === entry.password ? entry.lastChangedAt : undefined);
+        const key = vaultStore.key!;
+        const saved = await saveEdit({ vaultKey: key, userId: userId.current, updateItem: api.updateItem, choose }, entry, withUse, version);
+        vaultStore.setEntries(key, (all) => all.map((e) => (e.id === saved.id ? saved : e)));
       }),
     trash: (entry) => conflictAware(() => replace(api.trashItem(entry.id))),
     restore: (entry) => conflictAware(() => replace(api.restoreItem(entry.id))),
@@ -879,7 +889,7 @@ export function App() {
       if (vaultStore.key !== key) return false;
       const ids = deletedForGood(key);
       for (const id of gone) ids.set(id, Infinity);
-      vaultStore.setEntries(key, (all) => mergeChanges(all, changed, gone, ids));
+      vaultStore.setEntries(key, (all) => mergeChanges(all, withinHistoryRule(changed), gone, ids));
       return true;
     };
     try {
