@@ -5,12 +5,14 @@ import { auth } from './auth';
 export interface Profile {
   kdf: KdfSettings;
   /**
-   * masterPending is shown only after a master password change that stopped half-way while
-   * Cognito already had the new password: a login whose password fails master tries it (TLP-007).
+   * GET /profile never returns the recovery slot (TPASS-136). masterPending is shown only after
+   * a master password change that stopped half-way: a login whose password fails master tries
+   * it (TLP-007).
    */
-  slots: { master: string; recovery: string; masterPending?: string };
+  slots: { master: string; masterPending?: string };
   settings: { autoLockMinutes: number; lockOnSleep: boolean };
-  recoveryConfirmed: boolean;
+  /** True until the recovery key is confirmed: after the first setup and after a new key (TLP-037, TLP-040). */
+  recoveryKeyRequired: boolean;
   /** Empty until the email code is verified (TLP-002); entry saves are refused until then. */
   emailVerifiedAt: string;
   createdAt: string;
@@ -138,7 +140,13 @@ export const api = {
   getProfile: () => request<Profile>('GET', '/profile'),
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>
     request<Profile>('POST', '/profile', body),
-  confirmRecovery: () => request<void>('POST', '/profile/recovery-confirmed'),
+  /**
+   * The user typed the recovery words back (TLP-037, TLP-040). The verifier names those words:
+   * if a newer key replaced them meanwhile, the API answers 409 recovery_key_replaced.
+   */
+  confirmRecovery: (verifier: string) => request<void>('POST', '/profile/recovery-confirmed', { verifier }),
+  /** TLP-040: needs a sign-in with MFA in the last 5 minutes, or 403 reauth_required. */
+  replaceRecoveryKey: (body: { recoverySlot: string; verifier: string }) => request<Profile>('PUT', '/profile/recovery-key', body),
   /**
    * TLP-007: a new master password. Needs a sign-in with MFA in the last 5 minutes, or 403
    * reauth_required. The answer is the profile with the new master slot. Every other sign-in
