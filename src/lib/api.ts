@@ -13,6 +13,11 @@ export interface Profile {
   settings: { autoLockMinutes: number; lockOnSleep: boolean };
   /** True until the recovery key is confirmed: after the first setup and after a new key (TLP-037, TLP-040). */
   recoveryKeyRequired: boolean;
+  /**
+   * A master password change is in place, but its other sign-ins may not have ended or its
+   * email may not have gone out: a sign-in with the new password finishes it (TLP-007).
+   */
+  masterChangeUnfinished?: boolean;
   /** Empty until the email code is verified (TLP-002); entry saves are refused until then. */
   emailVerifiedAt: string;
   createdAt: string;
