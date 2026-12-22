@@ -189,7 +189,7 @@ export const api = {
   changeMasterPassword: (body: { kdf: KdfSettings; masterSlot: string; authHash: string; oldAuthHash: string }) =>
     request<Profile>('PUT', '/profile/master-password', body),
   /** TLP-007: makes slots.masterPending the master slot after a login opened it. */
-  promoteMasterPassword: () => request<Profile>('POST', '/profile/master-password/promote'),
+  promoteMasterPassword: (authHash: string) => request<Profile>('POST', '/profile/master-password/promote', { authHash }),
   /** TLP-040: needs a sign-in with MFA in the last 5 minutes, or 403 reauth_required. */
   replaceRecoveryKey: (body: { recoverySlot: string; verifier: string }) => request<Profile>('PUT', '/profile/recovery-key', body),
   /** Auto-lock period and lock-on-sleep (TLP-015, TLP-017); other devices read them at their next unlock. */
