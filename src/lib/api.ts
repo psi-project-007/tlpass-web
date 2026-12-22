@@ -136,7 +136,11 @@ export const api = {
   getProfile: () => request<Profile>('GET', '/profile'),
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>
     request<Profile>('POST', '/profile', body),
-  confirmRecovery: () => request<void>('POST', '/profile/recovery-confirmed'),
+  /**
+   * The user typed the recovery words back (TLP-037, TLP-040). The verifier names those words:
+   * if a newer key replaced them meanwhile, the API answers 409 recovery_key_replaced.
+   */
+  confirmRecovery: (verifier: string) => request<void>('POST', '/profile/recovery-confirmed', { verifier }),
   /** TLP-040: needs a sign-in with MFA in the last 5 minutes, or 403 reauth_required. */
   replaceRecoveryKey: (body: { recoverySlot: string; verifier: string }) => request<Profile>('PUT', '/profile/recovery-key', body),
   /** Auto-lock period and lock-on-sleep (TLP-015, TLP-017); other devices read them at their next unlock. */

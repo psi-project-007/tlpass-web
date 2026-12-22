@@ -1,7 +1,7 @@
 import { deriveRecoveryKeys, unwrapVaultKey } from '@psi-project-007/tlpass-crypto';
 import { describe, expect, it } from 'vitest';
 import { decryptItem, emptyEntry, toRecord } from './entries';
-import { createVault, deriveKeys, newRecoveryKey } from './keys';
+import { createVault, deriveKeys, newRecoveryKey, recoveryVerifier } from './keys';
 
 // TPASS-231 AC1: a new recovery slot is the master slot's Vault Key wrapped under the new
 // words. Fake data only.
@@ -21,6 +21,9 @@ describe('newRecoveryKey', () => {
 
     const recovery = await deriveRecoveryKeys(fresh.words.join(' '));
     expect(recovery.verifier).toBe(fresh.body.verifier);
+    // The confirmation names the words by this same verifier (TLP-040).
+    expect(await recoveryVerifier(fresh.words)).toBe(fresh.body.verifier);
+    expect(await recoveryVerifier(vault.words)).toBe(vault.profile.recoveryVerifier);
     const key = await unwrapVaultKey(fresh.body.recoverySlot, recovery.slotKey);
     const item = await decryptItem(key, 'user-fake', { ...record, version: 1, updatedAt: '2026-12-18T00:00:00Z' });
     expect(item.name).toBe('Fake Mail');

@@ -35,6 +35,11 @@ export async function createVault(wrappingKey: CryptoKey) {
   };
 }
 
+/** The verifier of recovery words, which names them when the user confirms them (TLP-040). */
+export async function recoveryVerifier(words: string[]) {
+  return (await deriveRecoveryKeys(words.join(' '))).verifier;
+}
+
 /**
  * A new recovery key for an existing vault (TLP-040): new words, and the Vault Key from the
  * master slot wrapped again under the words' slot key. The old words stop working once the

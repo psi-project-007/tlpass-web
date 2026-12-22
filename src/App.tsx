@@ -6,7 +6,7 @@ import { AuthError, auth, type SignInStep } from './lib/auth';
 import { announceLock, announceLogout, announceUnlocked, endSignIn, onLogoutElsewhere, onUnlockedElsewhere } from './auth/session';
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
-import { createVault, deriveKeys, newRecoveryKey } from './lib/keys';
+import { createVault, deriveKeys, newRecoveryKey, recoveryVerifier } from './lib/keys';
 import { decryptAll } from './vault/load';
 import { withinHistoryRule } from './vault/entry';
 import { ConflictError, editBase, saveEdit, savePrunedHistory, touchDebouncer, touchLastUsed } from './vault/save';
@@ -976,7 +976,15 @@ export function App() {
           words={screen.words}
           onBack={() => setScreen({ name: 'recoveryShow', words: screen.words, reason: screen.reason })}
           onDone={async () => {
-            await api.confirmRecovery();
+            try {
+              await api.confirmRecovery(await recoveryVerifier(screen.words));
+            } catch (err) {
+              // A newer recovery key (from another tab or device) replaced these words: they
+              // no longer open anything, and the vault stays closed until a login makes and
+              // checks a new key (TPASS-217 AC2).
+              if (err instanceof ApiError && err.status === 409) return void (await relogin(UNFINISHED_RECOVERY));
+              throw err;
+            }
             const p = vaultStore.profile;
             if (p) applyProfile({ ...p, recoveryKeyRequired: false });
             await openVault();
