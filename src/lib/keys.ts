@@ -4,6 +4,7 @@ import {
   deriveMasterKey,
   deriveRecoveryKeys,
   generateRecoveryWords,
+  rewrapVaultKey,
   splitKeys,
   unwrapVaultKey,
   wrapVaultKey,
@@ -37,4 +38,16 @@ export async function createVault(wrappingKey: CryptoKey) {
 /** The recovery key's verifier (TLP-008): the only part of the 12 words that leaves the browser. */
 export async function recoveryVerifier(words: string[]): Promise<string> {
   return (await deriveRecoveryKeys(words.join(' '))).verifier;
+}
+
+/**
+ * A new recovery key for an existing vault (TLP-040): new words, and the Vault Key from the
+ * master slot wrapped again under the words' slot key. The old words stop working once the
+ * server stores this. Nothing here leaves the browser but the new slot and verifier.
+ */
+export async function newRecoveryKey(masterSlot: string, wrappingKey: CryptoKey) {
+  const words = await generateRecoveryWords();
+  const recovery = await deriveRecoveryKeys(words.join(' '));
+  const recoverySlot = await rewrapVaultKey(masterSlot, wrappingKey, recovery.slotKey);
+  return { words, body: { recoverySlot, verifier: recovery.verifier } };
 }
