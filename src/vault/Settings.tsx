@@ -13,6 +13,7 @@ export function SettingsScreen({
   email,
   settings,
   onSave,
+  onChangeMasterPassword,
   onNewRecoveryKey,
   onBack,
   onSessions,
@@ -22,6 +23,8 @@ export function SettingsScreen({
   email: string;
   settings: Settings;
   onSave: (next: Settings) => Promise<void>;
+  /** Opens the master password change (TLP-007). */
+  onChangeMasterPassword: () => void;
   /** Opens the new recovery key flow (TLP-040). */
   onNewRecoveryKey: () => void;
   onBack: () => void;
@@ -101,6 +104,13 @@ export function SettingsScreen({
             <button className="secondary" onClick={onSessions}>See active sessions</button>
           </section>
         )}
+        <section className="panel" aria-labelledby="master-heading">
+          <h2 id="master-heading">Master password</h2>
+          <p className="muted small">
+            Change it if you think someone else may know it. Your entries stay as they are, and every other device is logged out.
+          </p>
+          <button className="secondary" onClick={onChangeMasterPassword}>Change master password</button>
+        </section>
       </main>
     </VaultLayout>
   );

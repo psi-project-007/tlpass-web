@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CHANNEL, announceLock, announceLogout, endSignIn, onLogoutElsewhere } from './session';
+import { CHANNEL, announceHandover, announceLock, announceLogout, endSignIn, onHandoverElsewhere, onLogoutElsewhere } from './session';
 
 function steps(fail: Partial<Record<'idToken' | 'signOut' | 'endSession' | 'clearStoredTokens', boolean>> = {}) {
   const order: string[] = [];
@@ -79,5 +79,18 @@ describe('logout across tabs', () => {
     announceLock();
     await vi.waitFor(() => expect(messages).toEqual([{ type: 'lock' }]));
     expect(heard).not.toHaveBeenCalled();
+  });
+
+  it('posts handover and handover-done (TLP-007), which are not logouts', async () => {
+    const loggedOut = vi.fn();
+    const phases: string[] = [];
+    stops.push(onLogoutElsewhere(loggedOut));
+    stops.push(onHandoverElsewhere((phase) => phases.push(phase)));
+
+    announceHandover('handover');
+    announceHandover('handover-done');
+    announceLock();
+    await vi.waitFor(() => expect(phases).toEqual(['handover', 'handover-done']));
+    expect(loggedOut).not.toHaveBeenCalled();
   });
 });
