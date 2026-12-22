@@ -1604,7 +1604,15 @@ export function App() {
             words={screen.words}
             onBack={() => setScreen({ name: 'recoveryShow', words: screen.words, reason: screen.reason })}
             onDone={async () => {
-              await api.confirmRecovery();
+              try {
+                await api.confirmRecovery(await recoveryVerifier(screen.words));
+              } catch (err) {
+                // A newer recovery key (from another tab or device) replaced these words: they
+                // no longer open anything, and the vault stays closed until a login makes and
+                // checks a new key (TPASS-217 AC2).
+                if (err instanceof ApiError && err.status === 409) return void (await relogin(UNFINISHED_RECOVERY));
+                throw err;
+              }
               const p = vaultStore.profile;
               if (p) applyProfile({ ...p, recoveryKeyRequired: false });
               await openVault();

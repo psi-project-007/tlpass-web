@@ -190,7 +190,11 @@ export const api = {
   getProfile: () => request<Profile>('GET', '/profile'),
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>
     request<Profile>('POST', '/profile', body),
-  confirmRecovery: () => request<void>('POST', '/profile/recovery-confirmed'),
+  /**
+   * The user typed the recovery words back (TLP-037, TLP-040). The verifier names those words:
+   * if a newer key replaced them meanwhile, the API answers 409 recovery_key_replaced.
+   */
+  confirmRecovery: (verifier: string) => request<void>('POST', '/profile/recovery-confirmed', { verifier }),
   /**
    * TLP-007: a new master password. Needs a sign-in with MFA in the last 5 minutes, or 403
    * reauth_required. The answer is the profile with the new master slot. Every other sign-in

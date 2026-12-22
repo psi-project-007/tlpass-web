@@ -20,6 +20,8 @@ const m = vi.hoisted(() => ({
   unwrapVaultKey: vi.fn(),
   decryptItem: vi.fn(),
   endSession: vi.fn(async () => undefined),
+  reportUnlockFailed: vi.fn(),
+  reportUnlockSucceeded: vi.fn(),
 }));
 
 vi.mock('../lib/auth', () => {
@@ -42,7 +44,15 @@ vi.mock('../lib/api', () => {
   return {
     ApiError,
     setUnauthorizedHandler: () => undefined,
-    api: { prelogin: m.prelogin, startSession: m.startSession, getProfile: m.getProfile, listItems: m.listItems, endSession: m.endSession },
+    api: {
+      prelogin: m.prelogin,
+      startSession: m.startSession,
+      getProfile: m.getProfile,
+      listItems: m.listItems,
+      endSession: m.endSession,
+      reportUnlockFailed: m.reportUnlockFailed,
+      reportUnlockSucceeded: m.reportUnlockSucceeded,
+    },
   };
 });
 vi.mock('../lib/keys', () => ({ deriveKeys: m.deriveKeys, createVault: vi.fn() }));
@@ -93,6 +103,8 @@ beforeEach(() => {
   });
   m.listItems.mockResolvedValue([{ id: 'e1' }]);
   m.decryptItem.mockResolvedValue(entry);
+  m.reportUnlockFailed.mockResolvedValue({ ended: false, attemptsLeft: 4 });
+  m.reportUnlockSucceeded.mockResolvedValue(undefined);
   window.history.replaceState(null, '', '/login');
 });
 afterEach(cleanup);
@@ -163,5 +175,32 @@ describe('new recovery key form (TPASS-231)', () => {
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     expect(await screen.findByText(/That code did not work/)).toBeInTheDocument();
     expect(m.signIn).toHaveBeenCalledTimes(4);
+  });
+
+  it('a right unlock with an unconfirmed recovery key resets the wrong-unlock count and then asks for a fresh login (TLP-018, TLP-040)', async () => {
+    const user = userEvent.setup();
+    renderApp();
+    await logIn(user);
+    await user.click(screen.getByRole('button', { name: 'Lock' }));
+    // As after a page reload: the unlock reads the profile again, and meanwhile the recovery
+    // key was left unconfirmed (another device started a new one).
+    act(() => vaultStore.clear());
+    m.getProfile.mockResolvedValue({ ...profile, recoveryKeyRequired: true });
+
+    for (let i = 0; i < 2; i++) {
+      await user.type(await screen.findByLabelText('Master password'), 'Wrong-Password-1');
+      await user.click(screen.getByRole('button', { name: 'Unlock' }));
+      await vi.waitFor(() => expect(m.reportUnlockFailed).toHaveBeenCalledTimes(i + 1));
+      await user.clear(screen.getByLabelText('Master password'));
+    }
+    await user.type(screen.getByLabelText('Master password'), PASSWORD);
+    await user.click(screen.getByRole('button', { name: 'Unlock' }));
+
+    // Both happen: the count is reset on the server, and the vault stays closed for a fresh login.
+    expect(await screen.findByText('Your recovery key is not set up yet. Log in again to finish it.')).toBeInTheDocument();
+    await vi.waitFor(() => expect(m.reportUnlockSucceeded).toHaveBeenCalledOnce());
+    expect(m.reportUnlockSucceeded.mock.calls[0][0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(vaultStore.key).toBeNull();
+    expect(screen.queryByText('Bank')).toBeNull();
   });
 });
