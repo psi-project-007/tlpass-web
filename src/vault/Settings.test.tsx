@@ -7,12 +7,13 @@ import { SettingsScreen } from './Settings';
 
 afterEach(cleanup);
 
-function renderSettings(onSave = vi.fn().mockResolvedValue(undefined)) {
+function renderSettings(onSave = vi.fn().mockResolvedValue(undefined), onNewRecoveryKey = vi.fn()) {
   render(
     <SettingsScreen
       email="a@example.com"
       settings={{ autoLockMinutes: 5, lockOnSleep: true }}
       onSave={onSave}
+      onNewRecoveryKey={onNewRecoveryKey}
       onBack={vi.fn()}
       onLock={vi.fn()}
       onLogout={vi.fn()}
@@ -22,6 +23,13 @@ function renderSettings(onSave = vi.fn().mockResolvedValue(undefined)) {
 }
 
 describe('SettingsScreen', () => {
+  it('offers a new recovery key (TLP-040)', () => {
+    const onNew = vi.fn();
+    renderSettings(undefined, onNew);
+    fireEvent.click(screen.getByRole('button', { name: 'Create a new recovery key' }));
+    expect(onNew).toHaveBeenCalledOnce();
+  });
+
   it('shows lock on sleep on and saves it off, keeping the period (TLP-017 AC4)', async () => {
     const onSave = renderSettings();
     const box = screen.getByRole('checkbox', { name: 'Lock when my device sleeps' }) as HTMLInputElement;

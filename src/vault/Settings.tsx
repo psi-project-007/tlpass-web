@@ -13,6 +13,7 @@ export function SettingsScreen({
   email,
   settings,
   onSave,
+  onNewRecoveryKey,
   onBack,
   onSessions,
   onLock,
@@ -21,6 +22,8 @@ export function SettingsScreen({
   email: string;
   settings: Settings;
   onSave: (next: Settings) => Promise<void>;
+  /** Opens the new recovery key flow (TLP-040). */
+  onNewRecoveryKey: () => void;
   onBack: () => void;
   /** Opens /settings/sessions (TLP-009). */
   onSessions?: () => void;
@@ -82,6 +85,14 @@ export function SettingsScreen({
               {status.text}
             </p>
           )}
+        </section>
+        <section className="panel" aria-labelledby="recovery-heading">
+          <h2 id="recovery-heading">Recovery key</h2>
+          <p className="muted small">
+            Make a new recovery key if the old one was lost or someone else may have seen it. The old words stop working at once. You
+            confirm with your master password and an authenticator code.
+          </p>
+          <button className="secondary" onClick={onNewRecoveryKey}>Create a new recovery key</button>
         </section>
         {onSessions && (
           <section className="panel" aria-labelledby="sessions-heading">
