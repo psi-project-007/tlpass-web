@@ -194,6 +194,11 @@ export function App() {
   // Locking drops the Vault Key and entries. The wrapping key is held only during sign-in.
   const { entries } = useSyncExternalStore(vaultStore.subscribe, vaultStore.getSnapshot);
   const wrappingKey = useRef<CryptoKey | null>(null);
+  /**
+   * The Auth Hash of the login on its way, kept only until afterSignIn: finishing a master
+   * password change that stopped half-way names it (TLP-007).
+   */
+  const loginAuthHash = useRef<string | null>(null);
   const userId = useRef('');
   // The account settings from the last GET /profile, kept in state so a change applies at once.
   const [settings, setSettings] = useState<Profile['settings'] | null>(null);
@@ -289,6 +294,8 @@ export function App() {
   /** After Cognito accepts the code: load the profile, or create the vault on first sign-in. */
   const afterSignIn = useCallback(async () => {
     const wk = wrappingKey.current!;
+    const authHash = loginAuthHash.current;
+    loginAuthHash.current = null;
     userId.current = await auth.userId();
     await api.startSession();
     releaseRecoveryHandover();
@@ -309,13 +316,15 @@ export function App() {
     const opened = await openMasterSlot(profile.slots, wk);
     vaultStore.open(opened.vaultKey);
     wrappingKey.current = null;
-    if (opened.pending) {
-      // A master password change stopped half-way after Cognito took the new password, which
-      // this login used: its slot becomes the master slot now (TLP-007, TPASS-145).
+    if (opened.pending && authHash) {
+      // A master password change stopped half-way, and this login used its new password: the
+      // API sets that password in Cognito again and makes its slot the master slot (TLP-007,
+      // TPASS-145).
       try {
-        applyProfile(await api.promoteMasterPassword());
+        applyProfile(await api.promoteMasterPassword(authHash));
       } catch (err) {
-        // 409: the change that made the slot finished it first.
+        // 409: the change that made the slot finished it first, or may still be running (then
+        // this session keeps the pending slot open and a later login finishes it).
         if (!(err instanceof ApiError && err.status === 409)) throw err;
         applyProfile(await api.getProfile());
       }
@@ -345,6 +354,7 @@ export function App() {
         // The login after a completed recovery cannot go on: the other tabs stop waiting.
         releaseRecoveryHandover();
         wrappingKey.current = null;
+        loginAuthHash.current = null;
         vaultStore.clear();
         setSettings(null);
         await auth.signOut().catch(() => undefined);
@@ -411,6 +421,7 @@ export function App() {
       throw new Error(LOGIN_FAILED);
     }
     wrappingKey.current = keys.wrappingKey;
+    loginAuthHash.current = keys.authHash;
     setEmail(mail);
     toStep(step, 'login');
   };
