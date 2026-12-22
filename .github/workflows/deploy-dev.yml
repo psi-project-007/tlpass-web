@@ -51,7 +51,7 @@ jobs:
           overwrite: true
           retention-days: 7
 
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::973679386229:role/tlpass-dev-web-deploy
           aws-region: ${{ env.AWS_REGION }}
@@ -130,7 +130,7 @@ jobs:
 
       # The expiry case backdates a fake sign-up's code on the dev table (TPASS-129 step 3), and
       # the TPASS-182 check reads stored records. The role allows only that on tlpass-dev.
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::973679386229:role/tlpass-dev-web-deploy
           aws-region: ${{ env.AWS_REGION }}
