@@ -74,7 +74,7 @@ async function otherBrowser(browser: Browser, userAgent: string, offlineAccounts
   return { context, page, session: await session, refreshToken: await storedRefreshToken(page) };
 }
 
-test('lists each browser, ends one and then all others, and an ended browser is logged out and refused', async ({ browser }) => {
+test('lists each browser, ends one and then all others, and an ended browser is logged out and refused', { tag: '@waits' }, async ({ browser }) => {
   test.setTimeout(300_000);
   const mine = await browser.newContext({ userAgent: MAC_CHROME });
   const page = await mine.newPage();
