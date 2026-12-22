@@ -8,17 +8,77 @@ permissions:
   contents: read
   packages: read
 
+# A new push to a pull request replaces the run of the push before it.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  # Pins tlpass-api main once, so every browser lane tests the same API revision.
+  revisions:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    outputs:
+      api: ${{ steps.api.outputs.sha }}
+    steps:
+      - id: api
+        run: |
+          sha=$(git ls-remote https://github.com/psi-project-007/tlpass-api refs/heads/main | cut -f1)
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tlpass-web $GITHUB_SHA, tlpass-api $sha" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The end-to-end test runs the portal against tlpass-api's local server.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          registry-url: https://npm.pkg.github.com
+          scope: '@psi-project-007'
+
+      - run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      # Every browser test there is, for the gate to compare the lanes with.
+      - run: npm run e2e -- --list --reporter=./e2e/results-reporter.ts
+        env:
+          E2E_RESULTS: inventory
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-inventory
+          path: e2e-results/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The end-to-end tests run the portal against tlpass-api's local server. Tests tagged @waits
+  # mostly sleep through real timers, so they share a runner with more workers.
+  browser:
+    needs: revisions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lane: waits, select: --grep @waits, workers: 4 }
+          - { lane: rest, select: --grep-invert @waits, workers: 2 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: psi-project-007/tlpass-api
+          ref: ${{ needs.revisions.outputs.api }}
           path: tlpass-api
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -30,16 +90,48 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: tlpass-api/go.mod
+          cache-dependency-path: tlpass-api/go.sum
 
       - run: npm ci
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-
-      - run: npx playwright install --with-deps chromium
-      - run: npm run e2e -- --trace off
+      # The runner image already has Chromium's system libraries, and headless tests use only the shell.
+      - run: npx playwright install --only-shell chromium
+      - run: npm run e2e -- --trace off ${{ matrix.select }} --workers ${{ matrix.workers }} --reporter=list,./e2e/results-reporter.ts
         env:
           TLPASS_API_DIR: tlpass-api
+          E2E_RESULTS: ${{ matrix.lane }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-${{ matrix.lane }}
+          path: e2e-results/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The one check to require on main. It always runs, because a skipped required check counts as passed.
+  test:
+    needs: [revisions, checks, browser]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        run: |
+          echo "revisions: ${{ needs.revisions.result }}, checks: ${{ needs.checks.result }}, browser: ${{ needs.browser.result }}"
+          test "${{ needs.revisions.result }} ${{ needs.checks.result }} ${{ needs.browser.result }}" = "success success success"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: always()
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          pattern: e2e-*
+          path: e2e-results
+          merge-multiple: true
+      - name: Every browser test ran once and passed
+        if: always()
+        run: node e2e/check-results.mjs waits rest
