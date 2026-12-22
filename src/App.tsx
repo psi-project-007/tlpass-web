@@ -316,10 +316,10 @@ export function App() {
     const opened = await openMasterSlot(profile.slots, wk);
     vaultStore.open(opened.vaultKey);
     wrappingKey.current = null;
-    if (opened.pending && authHash) {
+    if ((opened.pending || profile.masterChangeUnfinished) && authHash) {
       // A master password change stopped half-way, and this login used its new password: the
-      // API sets that password in Cognito again and makes its slot the master slot (TLP-007,
-      // TPASS-145).
+      // API sets that password in Cognito again and makes its slot the master slot, or (when
+      // that was done) ends the other sign-ins and sends the email (TLP-007, TPASS-145).
       try {
         applyProfile(await api.promoteMasterPassword(authHash));
       } catch (err) {
@@ -1448,9 +1448,13 @@ export function App() {
       // pending (Cognito has it, and a login with the new password finishes the change).
       const now = await api.getProfile().catch(() => null);
       if (now?.slots.master === masterSlot) {
-        // The slot proves the password change only: whether the other sign-ins ended and the
-        // email went out is unknown.
-        changed = { ...now, incomplete: ['unconfirmed'] };
+        // The slot proves the password change. If the API marks it unfinished, this fresh
+        // sign-in finishes it (other sign-ins end, the email goes out); otherwise whether those
+        // happened is unknown.
+        const finished = now.masterChangeUnfinished
+          ? await api.promoteMasterPassword(fresh.authHash).catch(() => null)
+          : null;
+        changed = finished ?? { ...now, incomplete: ['unconfirmed'] };
       } else if (now && now.slots.masterPending !== masterSlot) {
         applyProfile(now);
         throw new Error('The change did not go through. Your current master password still works; try again.');
