@@ -123,7 +123,7 @@ test('without a token the attempt after a lock is refused before the password is
   await expect(page.getByTestId('human-check')).toBeVisible();
 });
 
-test('AC5: a successful login resets the count (4 wrong, 1 right, 4 wrong does not lock)', async ({ page }) => {
+test('AC5: a successful login resets the count (4 wrong, 1 right, 4 wrong does not lock)', { tag: '@waits' }, async ({ page }) => {
   test.setTimeout(240_000);
   const { email, key } = await newAccount(page, 'reset');
   for (let i = 0; i < 4; i++) await wrong(page, email);
