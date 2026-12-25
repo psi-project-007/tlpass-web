@@ -65,7 +65,7 @@ function checkTable(userId: string, email: string, label: string) {
   expect(left.userItems, `${label}: records under the user`).toBeLessThan(6);
 }
 
-test('the reset waits, with alerts, then the email code finishes it', async ({ page, browser }) => {
+test('the reset waits, with alerts, then the email code finishes it', { tag: '@waits' }, async ({ page, browser }) => {
   test.setTimeout(offline ? 360_000 : 720_000);
   await stubBreachCheck(page);
   const { email, key, userId } = await accountWithEntries(page);
@@ -100,7 +100,7 @@ test('the reset waits, with alerts, then the email code finishes it', async ({ p
   await setUpAgain(page, key);
 });
 
-test('a cancelled reset never runs and every entry stays', async ({ page }) => {
+test('a cancelled reset never runs and every entry stays', { tag: '@waits' }, async ({ page }) => {
   test.setTimeout(offline ? 240_000 : 480_000);
   await stubBreachCheck(page);
   const { email, key } = await accountWithEntries(page);
