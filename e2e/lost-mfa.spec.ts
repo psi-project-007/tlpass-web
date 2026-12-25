@@ -1,5 +1,5 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
-import { freshEmail, inboxNotices, logIn, master, readTotpKey, signUpToMfaSetup, stubBreachCheck, totpCode } from './helpers';
+import { freshEmail, inboxNotices, logIn, master, readTotpKey, signUpToVault, stubBreachCheck, totpCode } from './helpers';
 import { captureApiSession } from './seed';
 
 // TPASS-152 (TLP-008): a lost authenticator. With the recovery key, two-step login is reset at
@@ -17,21 +17,7 @@ const OTHER_KEY = 'legal winner thank year wave sausage worth useful legal winne
 
 /** Signs up to the empty vault and returns the TOTP key and the 12 recovery words. */
 async function signUpWithWords(page: Page, tag: string) {
-  const email = await signUpToMfaSetup(page, freshEmail(tag));
-  const key = await readTotpKey(page);
-  await page.locator('input[name=code]').fill(totpCode(key));
-  await page.getByRole('button', { name: 'Turn on two-step login' }).click();
-  await expect(page.getByRole('heading', { name: 'Save your recovery key' })).toBeVisible({ timeout: 30_000 });
-  const words = await page.locator('[data-testid=recovery-words] .word').allTextContents();
-  await page.getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Continue' }).click();
-  for (const input of await page.locator('input[name^=word-]').all()) {
-    const n = Number((await input.getAttribute('name'))!.split('-')[1]);
-    await input.fill(words[n - 1]);
-  }
-  await page.getByRole('button', { name: 'Open my vault' }).click();
-  await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
-  return { email, key, words };
+  return signUpToVault(page, freshEmail(tag));
 }
 
 /**
@@ -145,7 +131,7 @@ test('with the recovery key: wrong details change nothing, the right key resets 
   await context.close();
 });
 
-test('without the key: a cancelled reset never completes, the banner cancels too, and a reset left alone completes', async ({ page, browser }) => {
+test('without the key: a cancelled reset never completes, the banner cancels too, and a reset left alone completes', { tag: '@waits' }, async ({ page, browser }) => {
   test.setTimeout(offline ? 240_000 : 600_000);
   await stubBreachCheck(page);
   const { email, key } = await signUpWithWords(page, 'lost-wait');
