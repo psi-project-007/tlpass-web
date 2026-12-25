@@ -36,7 +36,7 @@ async function requestWait(page: Page) {
   await expect(page.getByRole('heading', { name: 'Recovery requested' })).toBeVisible({ timeout: 30_000 });
 }
 
-test('a lost phone too: the wait, alerts, a new password and authenticator, entries unchanged', async ({ page, browser }) => {
+test('a lost phone too: the wait, alerts, a new password and authenticator, entries unchanged', { tag: '@waits' }, async ({ page, browser }) => {
   test.setTimeout(offline ? 360_000 : 720_000);
   await stubBreachCheck(page);
   const { email, key, words } = await signUpToVault(page);
@@ -116,7 +116,7 @@ test('a lost phone too: the wait, alerts, a new password and authenticator, entr
   await expect.poll(() => inboxNotices(page, email), { timeout: 30_000 }).toContainEqual(expect.stringContaining('Your TLPass account was recovered'));
 });
 
-test('a cancelled request never completes and the account stays as it was', async ({ page }) => {
+test('a cancelled request never completes and the account stays as it was', { tag: '@waits' }, async ({ page }) => {
   test.setTimeout(offline ? 240_000 : 480_000);
   await stubBreachCheck(page);
   const { email, key, words } = await signUpToVault(page);
