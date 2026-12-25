@@ -187,6 +187,11 @@ test('another tab on the account steps aside during the change, and a lost answe
   await expect(page).toHaveURL(/\/settings\/sessions$/);
   await expect(second.locator('input[name=master]')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('input[name=master]')).toHaveCount(0);
+  // It stays locked: the unlocked tab's key does not open it (on the deployed portal the
+  // resume is slow enough for this tab to answer a key request; offline it is not).
+  await second.waitForTimeout(1_000);
+  await expect(second.locator('input[name=master]')).toBeVisible();
+  await expect(second.getByRole('heading', { name: 'Your vault is empty' })).toHaveCount(0);
 });
 
 test('the change screen can be locked: the shortcut locks, and after a started step-up Lock logs out to a fresh login', async ({ page }) => {

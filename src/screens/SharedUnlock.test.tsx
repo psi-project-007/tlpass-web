@@ -46,6 +46,8 @@ vi.mock('../lib/api', () => {
 const tabs = vi.hoisted(() => ({ handlers: null as null | { onLock: () => void; onUnlock: (key: CryptoKey) => void } }));
 vi.mock('../vault/tabs', () => ({
   announceUnlock: vi.fn(),
+  reloadAfterHandover: vi.fn(),
+  takeHandoverReload: () => false,
   requestKey: vi.fn(async () => null),
   listenToTabs: (h: { onLock: () => void; onUnlock: (key: CryptoKey) => void }) => {
     tabs.handlers = h;

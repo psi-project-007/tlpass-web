@@ -32,8 +32,11 @@ import { useSleepLock } from './vault/sleepLock';
 import { SessionsScreen } from './vault/Sessions';
 import { newMasterSlot, openMasterSlot } from './vault/master';
 import { cursorAfterLoad, mergeChanges, mergeFullRead, replaceIfNewer, startPolling, syncOnce } from './vault/sync';
-import { announceUnlock, listenToTabs, requestKey } from './vault/tabs';
+import { announceUnlock, listenToTabs, reloadAfterHandover, requestKey, takeHandoverReload } from './vault/tabs';
 import { SettingsScreen } from './vault/Settings';
+
+/** This page load ends a handover (TLP-007): read, and removed, once per page load. */
+const AFTER_HANDOVER = takeHandoverReload();
 import { PendingChangeError, WrongPasswordError, vaultStore } from './vault/store';
 
 type Screen =
@@ -480,8 +483,9 @@ export function App() {
       if (mail && sub) {
         userId.current = sub;
         setEmail(mail);
-        // Another tab that is unlocked shares its key (TLP-019); else the unlock screen.
-        const key = await requestKey(sub);
+        // Another tab that is unlocked shares its key (TLP-019); else the unlock screen. Not on
+        // the reload that ends a handover: that tab asks for the master password again.
+        const key = AFTER_HANDOVER ? null : await requestKey(sub);
         if (!current) return;
         if (key) {
           await openSharedKey(key);
@@ -553,9 +557,9 @@ export function App() {
         vaultStore.clear();
         wrappingKey.current = null;
         setScreenState({ name: 'busy', label: 'Your sign-in is being renewed in another tab…' });
-        fallback = setTimeout(() => window.location.reload(), 10 * 60_000);
+        fallback = setTimeout(reloadAfterHandover, 10 * 60_000);
       } else if (handedOver.current) {
-        window.location.reload();
+        reloadAfterHandover();
       }
     });
     return () => {

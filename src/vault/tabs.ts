@@ -102,3 +102,31 @@ export function requestKey(userId: string, ms = KEY_REQUEST_MS): Promise<CryptoK
     c.postMessage({ type: 'key-request', userId } satisfies TabMessage);
   });
 }
+
+const HANDOVER_RELOAD = 'tlpass-handover-reload';
+
+/**
+ * Reloads a tab that stepped aside while another tab replaced the shared sign-in (TLP-007). The
+ * reload is marked in this tab's sessionStorage, so it shows the unlock screen instead of taking
+ * the key from a tab that is still unlocked: without the mark, whether it asked again depended on
+ * how fast the reload was (a slower resume found the changing tab unlocked again).
+ */
+export function reloadAfterHandover() {
+  try {
+    sessionStorage.setItem(HANDOVER_RELOAD, '1');
+  } catch {
+    // Without sessionStorage the reload may take a shared key, as before.
+  }
+  window.location.reload();
+}
+
+/** True once after reloadAfterHandover: the mark is removed as it is read. */
+export function takeHandoverReload(): boolean {
+  try {
+    const marked = sessionStorage.getItem(HANDOVER_RELOAD) === '1';
+    sessionStorage.removeItem(HANDOVER_RELOAD);
+    return marked;
+  } catch {
+    return false;
+  }
+}
