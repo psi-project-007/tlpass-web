@@ -1,8 +1,10 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Browser, type Page } from '@playwright/test';
 import { logIn, master, signUpToVault, stubBreachCheck } from './helpers';
 
 // TPASS-214 (TLP-033): sync between two sessions of one account. Fake data only; runs offline
-// and on dev (TLPASS_E2E_URL). It waits for the real 60-second poll, so it takes about 6 minutes.
+// and on dev (TLPASS_E2E_URL). The @waits tests sleep through the real 60-second poll, so
+// each has its own account and they run at the same time.
+test.describe.configure({ mode: 'parallel' });
 
 /** Counts GET /items calls (full loads and polls) made by a page. */
 function countItemReads(page: Page) {
@@ -33,18 +35,28 @@ async function addEntry(page: Page, name: string) {
 
 const row = (page: Page, name: string) => page.locator('.row .row-title', { hasText: name });
 
-test('changes reach a second session on refresh, within a minute while open, and never by polling while hidden or locked', async ({ page, browser }) => {
-  test.setTimeout(480_000);
-  await stubBreachCheck(page);
-  const { email, key } = await signUpToVault(page);
-
-  const otherContext = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+/** Signs the account in on a second device: its own browser context, closed with the test's browser. */
+async function secondDevice(page: Page, browser: Browser, account: { email: string; key: string }): Promise<Page> {
+  const context = await browser.newContext();
   // The offline build keeps its fake accounts in localStorage; carry them to the second device.
   const offlineAccounts = await page.evaluate(() => localStorage.getItem('tlpass-offline-accounts'));
-  if (offlineAccounts) await otherContext.addInitScript((value) => localStorage.setItem('tlpass-offline-accounts', value), offlineAccounts);
-  const other = await otherContext.newPage();
+  if (offlineAccounts) await context.addInitScript((value) => localStorage.setItem('tlpass-offline-accounts', value), offlineAccounts);
+  const other = await context.newPage();
   await stubBreachCheck(other);
-  await logIn(other, email, key);
+  await logIn(other, account.email, account.key);
+  return other;
+}
+
+/** From the list or the open entry: moves it to Trash and confirms. */
+async function moveToTrash(page: Page) {
+  await page.getByRole('button', { name: 'Move to Trash' }).click();
+  await page.getByRole('alertdialog', { name: 'Move to Trash?' }).getByRole('button', { name: 'Move to Trash' }).click();
+}
+
+test('a change reaches a second session on refresh, and never by polling while hidden', { tag: '@waits' }, async ({ page, browser }) => {
+  test.setTimeout(240_000);
+  await stubBreachCheck(page);
+  const other = await secondDevice(page, browser, await signUpToVault(page));
   await expect(other.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
   const reads = countItemReads(other);
 
@@ -67,14 +79,39 @@ test('changes reach a second session on refresh, within a minute while open, and
   // Visible again: it polls at once and shows the edit.
   await setHidden(other, false);
   await expect(row(other, 'Fake Sync Mail edited')).toBeVisible({ timeout: 10_000 });
+  await other.context().close();
+});
+
+test('a move to Trash shows in a second open session within a minute', { tag: '@waits' }, async ({ page, browser }) => {
+  test.setTimeout(240_000);
+  await stubBreachCheck(page);
+  const account = await signUpToVault(page);
+  await addEntry(page, 'Fake Sync Mail');
+  const other = await secondDevice(page, browser, account);
+  await expect(row(other, 'Fake Sync Mail')).toBeVisible({ timeout: 30_000 });
 
   // AC2 and TLP-029 AC5: a move to Trash shows on the open, visible page within 70 seconds.
   const trashedAt = Date.now();
-  await page.getByRole('button', { name: 'Move to Trash' }).click();
-  await expect(row(other, 'Fake Sync Mail edited')).toHaveCount(0, { timeout: 70_000 });
+  await page.locator('.row', { hasText: 'Fake Sync Mail' }).click();
+  await moveToTrash(page);
+  await expect(row(other, 'Fake Sync Mail')).toHaveCount(0, { timeout: 70_000 });
   await other.getByRole('button', { name: /^Trash/ }).click();
-  await expect(row(other, 'Fake Sync Mail edited')).toBeVisible();
+  await expect(row(other, 'Fake Sync Mail')).toBeVisible();
   console.log(`TPASS-214 trash reached the other session after ${Math.round((Date.now() - trashedAt) / 1000)} s`);
+  await other.context().close();
+});
+
+test('a locked session never polls, and unlocking loads the latest state', { tag: '@waits' }, async ({ page, browser }) => {
+  test.setTimeout(240_000);
+  await stubBreachCheck(page);
+  const account = await signUpToVault(page);
+  await addEntry(page, 'Fake Sync Mail');
+  await page.locator('.row', { hasText: 'Fake Sync Mail' }).click();
+  await moveToTrash(page);
+  const other = await secondDevice(page, browser, account);
+  await other.getByRole('button', { name: /^Trash/ }).click({ timeout: 30_000 });
+  await expect(row(other, 'Fake Sync Mail')).toBeVisible();
+  const reads = countItemReads(other);
 
   // AC3: no polling while locked.
   await other.getByRole('button', { name: 'Lock' }).click();
@@ -85,25 +122,35 @@ test('changes reach a second session on refresh, within a minute while open, and
 
   // Unlock loads the latest state: restored in the first session, back in the list in the second.
   await page.getByRole('button', { name: /^Trash/ }).click();
-  await page.locator('.row', { hasText: 'Fake Sync Mail edited' }).click();
+  await page.locator('.row', { hasText: 'Fake Sync Mail' }).click();
   await page.getByRole('button', { name: 'Restore' }).click();
   await other.locator('input[name=master]').fill(master);
   await other.getByRole('button', { name: 'Unlock' }).click();
   await other.getByRole('button', { name: /^All entries/ }).click();
-  await expect(row(other, 'Fake Sync Mail edited')).toBeVisible({ timeout: 20_000 });
+  await expect(row(other, 'Fake Sync Mail')).toBeVisible({ timeout: 20_000 });
+  await other.context().close();
+});
 
-  // Delete for good in the first session: the entry leaves the second session's Trash at the
-  // next poll, without a Refresh (web #40 review).
+// Delete for good in the first session: the entry leaves the second session's open Trash at the
+// next poll, without a Refresh (web #40 review).
+test('an entry deleted for good leaves the Trash of a second open session', { tag: '@waits' }, async ({ page, browser }) => {
+  test.setTimeout(300_000);
+  await stubBreachCheck(page);
+  const account = await signUpToVault(page);
+  await addEntry(page, 'Fake Sync Mail');
+  const other = await secondDevice(page, browser, account);
+  await expect(row(other, 'Fake Sync Mail')).toBeVisible({ timeout: 30_000 });
+
   await other.getByRole('button', { name: /^Trash/ }).click();
-  await page.getByRole('button', { name: /^All entries/ }).click();
-  await page.locator('.row', { hasText: 'Fake Sync Mail edited' }).click();
-  await page.getByRole('button', { name: 'Move to Trash' }).click();
-  await expect(row(other, 'Fake Sync Mail edited')).toBeVisible({ timeout: 70_000 });
+  await page.locator('.row', { hasText: 'Fake Sync Mail' }).click();
+  await moveToTrash(page);
+  await expect(row(other, 'Fake Sync Mail')).toBeVisible({ timeout: 70_000 });
   await page.getByRole('button', { name: /^Trash/ }).click();
-  await page.locator('.row', { hasText: 'Fake Sync Mail edited' }).click();
+  await page.locator('.row', { hasText: 'Fake Sync Mail' }).click();
   await page.getByRole('button', { name: 'Delete for good' }).click();
+  await page.getByRole('alertdialog', { name: 'Delete for good?' }).getByRole('button', { name: 'Delete for good' }).click();
   await expect(page.getByText('Entry deleted for good.')).toBeVisible();
-  await expect(row(other, 'Fake Sync Mail edited')).toHaveCount(0, { timeout: 70_000 });
+  await expect(row(other, 'Fake Sync Mail')).toHaveCount(0, { timeout: 70_000 });
   await other.context().close();
 });
 
@@ -117,6 +164,7 @@ test('an entry restored elsewhere survives Empty Trash from a stale Trash view',
   await addEntry(page, 'Fake Restored Elsewhere');
   await page.locator('.row', { hasText: 'Fake Restored Elsewhere' }).click();
   await page.getByRole('button', { name: 'Move to Trash' }).click();
+  await page.getByRole('alertdialog', { name: 'Move to Trash?' }).getByRole('button', { name: 'Move to Trash' }).click();
   await page.getByRole('button', { name: /^Trash/ }).click();
   await expect(row(page, 'Fake Restored Elsewhere')).toBeVisible();
 
@@ -134,6 +182,7 @@ test('an entry restored elsewhere survives Empty Trash from a stale Trash view',
 
   // This page has not polled since: its Trash still lists the entry.
   await page.getByRole('button', { name: 'Empty Trash' }).click();
+  await page.getByRole('alertdialog', { name: 'Empty Trash?' }).getByRole('button', { name: 'Empty Trash' }).click();
   await expect(page.getByText('Trash emptied.')).toBeVisible();
   // Becoming visible again polls at once.
   await setHidden(page, true);

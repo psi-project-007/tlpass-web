@@ -13,6 +13,8 @@ export function SettingsScreen({
   email,
   settings,
   onSave,
+  onChangeMasterPassword,
+  onNewRecoveryKey,
   onBack,
   onSessions,
   onLock,
@@ -21,6 +23,10 @@ export function SettingsScreen({
   email: string;
   settings: Settings;
   onSave: (next: Settings) => Promise<void>;
+  /** Opens the master password change (TLP-007). */
+  onChangeMasterPassword: () => void;
+  /** Opens the new recovery key flow (TLP-040). */
+  onNewRecoveryKey: () => void;
   onBack: () => void;
   /** Opens /settings/sessions (TLP-009). */
   onSessions?: () => void;
@@ -83,6 +89,14 @@ export function SettingsScreen({
             </p>
           )}
         </section>
+        <section className="panel" aria-labelledby="recovery-heading">
+          <h2 id="recovery-heading">Recovery key</h2>
+          <p className="muted small">
+            Make a new recovery key if the old one was lost or someone else may have seen it. The old words stop working at once. You
+            confirm with your master password and an authenticator code.
+          </p>
+          <button className="secondary" onClick={onNewRecoveryKey}>Create a new recovery key</button>
+        </section>
         {onSessions && (
           <section className="panel" aria-labelledby="sessions-heading">
             <h2 id="sessions-heading">Sessions</h2>
@@ -90,6 +104,13 @@ export function SettingsScreen({
             <button className="secondary" onClick={onSessions}>See active sessions</button>
           </section>
         )}
+        <section className="panel" aria-labelledby="master-heading">
+          <h2 id="master-heading">Master password</h2>
+          <p className="muted small">
+            Change it if you think someone else may know it. Your entries stay as they are, and every other device is logged out.
+          </p>
+          <button className="secondary" onClick={onChangeMasterPassword}>Change master password</button>
+        </section>
       </main>
     </VaultLayout>
   );

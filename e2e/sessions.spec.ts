@@ -1,5 +1,5 @@
 import { expect, request, test, type Browser, type Page } from '@playwright/test';
-import { freshEmail, logIn, signUpToVault, stubBreachCheck } from './helpers';
+import { codeStepsSince, freshEmail, logIn, signUpToVault, stubBreachCheck, unusedCodeTime } from './helpers';
 import { captureApiSession } from './seed';
 
 // TPASS-155 (TLP-009): see and end sessions with three browsers on one account. On dev, the
@@ -63,28 +63,30 @@ const vaultHeading = (page: Page) => page.getByRole('heading', { name: 'Your vau
 const row = (page: Page, text: string) => page.getByTestId('session-row').filter({ hasText: text });
 
 /** Another browser on the account: its own context, user agent and sign-in. */
-async function otherBrowser(browser: Browser, userAgent: string, offlineAccounts: string | null, account: { email: string; key: string }, at: number) {
+async function otherBrowser(browser: Browser, userAgent: string, offlineAccounts: string | null, account: { email: string; key: string }, at: () => Promise<number>) {
   const context = await browser.newContext({ userAgent });
   if (offlineAccounts) await context.addInitScript((v) => localStorage.setItem('tlpass-offline-accounts', v), offlineAccounts);
   const page = await context.newPage();
   await stubBreachCheck(page);
   const session = captureApiSession(page, account.email);
-  await logIn(page, account.email, account.key, at);
+  await logIn(page, account.email, account.key, await at());
   await expect(vaultHeading(page)).toBeVisible({ timeout: 30_000 });
   return { context, page, session: await session, refreshToken: await storedRefreshToken(page) };
 }
 
-test('lists each browser, ends one and then all others, and an ended browser is logged out and refused', async ({ browser }) => {
+test('lists each browser, ends one and then all others, and an ended browser is logged out and refused', { tag: '@waits' }, async ({ browser }) => {
   test.setTimeout(300_000);
   const mine = await browser.newContext({ userAgent: MAC_CHROME });
   const page = await mine.newPage();
   await stubBreachCheck(page);
+  const signUpFrom = Date.now();
   const account = await signUpToVault(page, freshEmail('sessions'));
+  const used = codeStepsSince(signUpFrom);
   const offlineAccounts = await page.evaluate(() => localStorage.getItem('tlpass-offline-accounts'));
 
-  // Codes one step either side of now, so no code is used twice.
-  const phone = await otherBrowser(browser, IPHONE, offlineAccounts, account, Date.now() + 30_000);
-  const pc = await otherBrowser(browser, WINDOWS_FIREFOX, offlineAccounts, account, Date.now() - 30_000);
+  // Each sign-in takes a code step of its own, so no code is used twice.
+  const phone = await otherBrowser(browser, IPHONE, offlineAccounts, account, () => unusedCodeTime(page, used));
+  const pc = await otherBrowser(browser, WINDOWS_FIREFOX, offlineAccounts, account, () => unusedCodeTime(page, used));
 
   // AC1, AC2: Settings → Sessions lists all three with device, browser, location and last activity.
   await page.getByRole('button', { name: 'Settings' }).click();

@@ -31,7 +31,7 @@ async function signUp(page: Page): Promise<{ words: string[]; key: string }> {
     const n = Number((await input.getAttribute('name'))!.split('-')[1]);
     await input.fill(words[n - 1]);
   }
-  await page.getByRole('button', { name: 'Open my vault' }).click();
+  await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible();
   return { words, key };
 }
@@ -66,7 +66,7 @@ test('demo path', async ({ page }) => {
   await expect(page.getByTestId('entry-password')).toHaveText(generated!);
   await page.getByTestId('entry-detail').getByRole('button', { name: 'Copy' }).nth(1).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(generated);
-  await expect(page.getByRole('link', { name: 'Open' })).toHaveAttribute('href', 'https://mail.google.com/');
+  await expect(page.getByTestId('entry-detail').getByRole('button', { name: 'Open website' })).toBeVisible();
 
   // Edit.
   await page.getByRole('button', { name: 'Edit' }).click();
@@ -76,6 +76,7 @@ test('demo path', async ({ page }) => {
 
   // Trash and restore.
   await page.getByRole('button', { name: 'Move to Trash' }).click();
+  await page.getByRole('alertdialog', { name: 'Move to Trash?' }).getByRole('button', { name: 'Move to Trash' }).click();
   await page.getByRole('button', { name: /^Trash/ }).click();
   await page.locator('.row', { hasText: 'Gmail' }).click();
   await page.getByRole('button', { name: 'Restore' }).click();

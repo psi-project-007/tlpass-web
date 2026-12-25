@@ -84,8 +84,10 @@ test('a wrong master password shows an error and reveals no entry', async () => 
   await expect(page.locator('input[name=master]')).toHaveValue('');
   await expect(page.locator('.row')).toHaveCount(0);
   expect(await page.content()).not.toContain(entryName);
-  // The password is checked in the browser: nothing is sent at all.
-  expect(sent).toEqual([]);
+  // The password is checked in the browser. Only the wrong attempt is counted (TLP-018,
+  // POST /unlock/failed with only an attempt id); no password or key is sent.
+  expect(sent.map((r) => r.split('\n')[0].replace(/^(\S+) https?:\/\/[^/]+/, '$1 '))).toEqual(['POST /unlock/failed']);
+  expect(sent.join('\n')).not.toContain('Wrong-Horse-Battery-42');
 });
 
 test('the master password alone unlocks within 2 seconds, with no code and no Cognito call', async () => {
@@ -98,10 +100,11 @@ test('the master password alone unlocks within 2 seconds, with no code and no Co
   await expect(page).toHaveURL(/\/vault$/);
   await expect(page.locator('input[name=code]')).toHaveCount(0);
   expect(ms).toBeLessThan(UNLOCK_BUDGET_MS);
-  // Only the entries and the settings (TPASS-167) are fetched afterwards.
+  // Only the entries and the settings (TPASS-167) are fetched afterwards, and the wrong-unlock
+  // count is reset (TLP-018).
   // No Cognito request, no password or key in any request.
   expect(sent.every((r) => !r.includes('cognito-idp'))).toBe(true);
-  expect(sent.map((r) => r.split('\n')[0].replace(/^(\S+) https?:\/\/[^/]+/, '$1 ')).sort()).toEqual(['GET /items', 'GET /profile']);
+  expect(sent.map((r) => r.split('\n')[0].replace(/^(\S+) https?:\/\/[^/]+/, '$1 ')).sort()).toEqual(['GET /items', 'GET /profile', 'POST /unlock/succeeded']);
   expect(sent.join('\n')).not.toContain(master);
 });
 

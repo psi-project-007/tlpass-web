@@ -4,9 +4,20 @@ import { auth } from './auth';
 
 export interface Profile {
   kdf: KdfSettings;
-  slots: { master: string; recovery: string };
+  /**
+   * GET /profile never returns the recovery slot (TPASS-136). masterPending is shown only after
+   * a master password change that stopped half-way: a login whose password fails master tries
+   * it (TLP-007).
+   */
+  slots: { master: string; masterPending?: string };
   settings: { autoLockMinutes: number; lockOnSleep: boolean };
-  recoveryConfirmed: boolean;
+  /** True until the recovery key is confirmed: after the first setup and after a new key (TLP-037, TLP-040). */
+  recoveryKeyRequired: boolean;
+  /**
+   * A master password change is in place, but its other sign-ins may not have ended or its
+   * email may not have gone out: a sign-in with the new password finishes it (TLP-007).
+   */
+  masterChangeUnfinished?: boolean;
   /** Empty until the email code is verified (TLP-002); entry saves are refused until then. */
   emailVerifiedAt: string;
   createdAt: string;
@@ -105,6 +116,26 @@ export const api = {
   endOneSession: (id: string) => request<void>('DELETE', `/sessions/${encodeURIComponent(id)}`),
   /** Ends every sign-in of this account except this one. */
   endOtherSessions: () => request<{ ended: number }>('DELETE', '/sessions?others=true'),
+  /** TLP-018: counts a wrong master password on the server; the 5th in a row ends this sign-in. */
+  /**
+   * TLP-018: counts one wrong master password. attempt is this wrong password's own id, so the
+   * server counts a report sent again (its answer was lost) only once.
+   */
+  /**
+   * TLP-018: one wrong master password. since is the last reset this page knows ('' for none):
+   * a report that a newer reset overtook is not counted, and the answer says stale and gives
+   * the last reset.
+   */
+  reportUnlockFailed: (attempt: string, since: string) =>
+    request<{ attemptsLeft: number; ended: boolean; stale?: boolean; reset?: string }>('POST', '/unlock/failed', {
+      attempt,
+      since,
+    }),
+  /**
+   * TLP-018: a right master password resets the count. reset is this right password's own id,
+   * so a reset sent again (its answer was lost) cannot clear wrong passwords counted after it.
+   */
+  reportUnlockSucceeded: (reset: string) => request<void>('POST', '/unlock/succeeded', { reset }),
   prelogin: (email: string) =>
     request<{ kdf: KdfSettings }>('GET', `/prelogin?email=${encodeURIComponent(email)}`, undefined, false),
   /** TLP-002: checks the emailed code. A wrong, expired or unknown one is 400 invalid_code. */
@@ -114,7 +145,22 @@ export const api = {
   getProfile: () => request<Profile>('GET', '/profile'),
   createProfile: (body: { kdf: KdfSettings; slots: Profile['slots']; recoveryVerifier: string }) =>
     request<Profile>('POST', '/profile', body),
-  confirmRecovery: () => request<void>('POST', '/profile/recovery-confirmed'),
+  /**
+   * The user typed the recovery words back (TLP-037, TLP-040). The verifier names those words:
+   * if a newer key replaced them meanwhile, the API answers 409 recovery_key_replaced.
+   */
+  confirmRecovery: (verifier: string) => request<void>('POST', '/profile/recovery-confirmed', { verifier }),
+  /** TLP-040: needs a sign-in with MFA in the last 5 minutes, or 403 reauth_required. */
+  replaceRecoveryKey: (body: { recoverySlot: string; verifier: string }) => request<Profile>('PUT', '/profile/recovery-key', body),
+  /**
+   * TLP-007: a new master password. Needs a sign-in with MFA in the last 5 minutes, or 403
+   * reauth_required. The answer is the profile with the new master slot. Every other sign-in
+   * of the account ends.
+   */
+  changeMasterPassword: (body: { kdf: KdfSettings; masterSlot: string; authHash: string; oldAuthHash: string }) =>
+    request<Profile>('PUT', '/profile/master-password', body),
+  /** TLP-007: makes slots.masterPending the master slot after a login opened it. */
+  promoteMasterPassword: (authHash: string) => request<Profile>('POST', '/profile/master-password/promote', { authHash }),
   /** Auto-lock period and lock-on-sleep (TLP-015, TLP-017); other devices read them at their next unlock. */
   updateSettings: (settings: Profile['settings']) => request<Profile['settings']>('PUT', '/profile/settings', settings),
 
