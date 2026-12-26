@@ -73,6 +73,7 @@ input[type='range'] { padding: 0; border: none; box-shadow: none; accent-color: 
 .field { display: block; margin: 14px 0; }
 .field-label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; }
 .field-hint { display: block; font-size: 0.8rem; color: var(--muted); margin-top: 4px; }
+.human-check { margin: 14px 0; min-height: 65px; }
 .input-group { display: flex; align-items: center; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .input-group:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(59, 91, 253, 0.15); }
 .input-group input { border: none; box-shadow: none !important; }

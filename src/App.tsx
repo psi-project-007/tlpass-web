@@ -18,7 +18,7 @@ import { createVault, deriveKeys, newRecoveryKey, recoveryVerifier } from './lib
 import { decryptAll } from './vault/load';
 import { withinHistoryRule } from './vault/entry';
 import { ConflictError, editBase, saveEdit, savePrunedHistory, touchDebouncer, touchLastUsed } from './vault/save';
-import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
+import { Busy, CODE_EXPIRED, CODE_LOCKED, CODE_WRONG, HumanCheckNeeded, LoginForm, MfaCode, MfaSetup, SignupForm, VerifyBanner, VerifyEmail, Welcome } from './screens/AuthScreens';
 import { RecoveryKeyConfirm, RecoveryKeyShow, type RecoveryReason } from './screens/RecoveryScreens';
 import { RecoveryReauth } from './screens/RecoveryReauth';
 import { MasterPasswordChange } from './screens/MasterPasswordChange';
@@ -377,15 +377,19 @@ export function App() {
     });
   };
 
-  /** Login (TLP-004): /prelogin, derive the keys here, then only the Auth Hash goes to Cognito. */
-  const login = async (mail: string, password: string) => {
+  /**
+   * Login (TLP-004): /prelogin, derive the keys here, then only the Auth Hash goes to Cognito.
+   * During and after a lock Cognito asks for a human check first (TLP-005); its token goes along.
+   */
+  const login = async (mail: string, password: string, turnstile?: string) => {
     let step: SignInStep;
     let keys: Awaited<ReturnType<typeof deriveKeys>>;
     try {
       const { kdf } = await api.prelogin(mail);
       keys = await deriveKeys(password, mail, kdf);
-      step = await auth.signIn(mail, keys.authHash);
-    } catch {
+      step = await auth.signIn(mail, keys.authHash, turnstile);
+    } catch (err) {
+      if (err instanceof AuthError && err.code === 'check') throw new HumanCheckNeeded();
       throw new Error(LOGIN_FAILED);
     }
     wrappingKey.current = keys.wrappingKey;

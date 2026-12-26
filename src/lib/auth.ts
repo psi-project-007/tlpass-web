@@ -10,8 +10,11 @@ export type SignInStep =
 
 export interface AuthClient {
   signUp(email: string, authHash: string): Promise<void>;
-  /** Starts a sign-in with the Auth Hash as the Cognito password. MFA is always required. */
-  signIn(email: string, authHash: string): Promise<SignInStep>;
+  /**
+   * Starts a sign-in with the Auth Hash as the Cognito password. MFA is always required.
+   * turnstile is the human check's token, asked for during and after a login lock (TLP-005).
+   */
+  signIn(email: string, authHash: string, turnstile?: string): Promise<SignInStep>;
   /** A valid ID token, refreshed when needed. The API reads the user id and email from it. */
   idToken(): Promise<string>;
   /** The Cognito user id (sub), which binds each entry to its owner. */
@@ -28,14 +31,20 @@ export interface AuthClient {
 
 /** The screens' view of src/auth/client.ts (Amplify v6, SRP). */
 export class CognitoAuth implements AuthClient {
-  private client = new CognitoClient(config.userPoolId, config.userPoolClientId);
+  private client = new CognitoClient(
+    config.userPoolId,
+    config.userPoolClientId,
+    undefined,
+    undefined,
+    `${config.apiUrl}/cognito`,
+  );
 
   signUp(email: string, authHash: string) {
     return this.client.signUp(email, authHash);
   }
 
-  async signIn(email: string, authHash: string): Promise<SignInStep> {
-    const next = await this.client.signIn(email, authHash);
+  async signIn(email: string, authHash: string, turnstile?: string): Promise<SignInStep> {
+    const next = await this.client.signIn(email, authHash, turnstile);
     const finish = (confirm: (code: string) => Promise<{ step: string }>) => async (code: string) => {
       const after = await confirm(code);
       if (after.step !== 'done') throw new AuthError('other', 'Sign-in did not finish');
@@ -133,11 +142,41 @@ export class OfflineAuth implements AuthClient {
     this.save(email, { authHash, mfa: false });
   }
 
-  async signIn(email: string, authHash: string): Promise<SignInStep> {
+  /**
+   * Runs one of cmd/local's stand-ins for the Cognito authentication triggers (TLP-005). A
+   * refusal is the human check; an API without them (404) has nothing to run.
+   */
+  private async trigger(name: 'preauth' | 'postauth', body: { email: string; turnstile?: string }) {
+    const res = await fetch(`${config.apiUrl}/local/${name}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (res.status === 403) throw new AuthError('check');
+    if (!res.ok && res.status !== 404) throw new AuthError('other', `local ${name} failed: ${res.status}`);
+  }
+
+  private async reportFailure(email: string) {
+    const res = await fetch(`${config.apiUrl}/local/failed`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    if (!res.ok && res.status !== 404) throw new AuthError('other', `local failed report: ${res.status}`);
+  }
+
+  async signIn(email: string, authHash: string, turnstile?: string): Promise<SignInStep> {
     const account = this.accounts()[email];
-    if (!account || account.authHash !== authHash) throw new AuthError('credentials');
+    // Like Cognito: the pre-authentication trigger runs before the password is checked.
+    if (account) await this.trigger('preauth', { email, ...(turnstile ? { turnstile } : {}) });
+    if (!account || account.authHash !== authHash) {
+      // DEC-037: the sign-in proxy counts each wrong password; cmd/local stands in for it.
+      if (account) await this.reportFailure(email);
+      throw new AuthError('credentials');
+    }
     const submit = async (code: string) => {
       if (!(await totpMatches(OFFLINE_TOTP_SECRET, code))) throw new AuthError('code');
+      await this.trigger('postauth', { email });
       this.save(email, { ...account, mfa: true });
       this.current = email;
       this.session = crypto.randomUUID();

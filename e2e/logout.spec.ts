@@ -1,11 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
-import { freshEmail, heapSnapshot, logIn, master, signUpToVault, stubBreachCheck } from './helpers';
+import { apiBase, freshEmail, heapSnapshot, logIn, master, signUpToVault, stubBreachCheck } from './helpers';
 
 // TLP-006 logout (TPASS-144). Runs against the offline build in CI and against dev with
 // TLPASS_E2E_URL. The refresh token check needs real Cognito, so it runs on dev only.
 
 const onDev = Boolean(process.env.TLPASS_E2E_URL);
-const region = process.env.TLPASS_E2E_REGION ?? 'eu-central-1';
 
 /** Adds an entry with a name that appears nowhere else, so it can be looked for afterwards. */
 async function addEntry(page: Page): Promise<string> {
@@ -105,9 +104,11 @@ test('logout leaves no keys, vault data or tokens, and Back shows the login page
   await page.getByRole('button', { name: 'Continue' }).click();
   await expect(page.getByRole('heading', { name: 'Two-step login' })).toBeVisible({ timeout: 30_000 });
 
-  // 4. The old refresh token no longer works in Cognito.
+  // 4. The old refresh token no longer works in Cognito. The app client has a secret that only
+  // the API's sign-in proxy holds (DEC-037), so the refresh goes through the proxy like the
+  // portal's own.
   if (refresh) {
-    const res = await request.post(`https://cognito-idp.${region}.amazonaws.com/`, {
+    const res = await request.post(`${apiBase}/cognito`, {
       headers: {
         'content-type': 'application/x-amz-json-1.1',
         'x-amz-target': 'AWSCognitoIdentityProviderService.InitiateAuth',
@@ -119,7 +120,10 @@ test('logout leaves no keys, vault data or tokens, and Back shows the login page
       }),
     });
     expect(res.status()).toBe(400);
-    expect((await res.json()).__type).toBe('NotAuthorizedException');
+    const body = await res.json();
+    expect(body.__type).toMatch(/NotAuthorizedException$/);
+    // Refused because it was revoked, not because the secret was missing.
+    expect(body.message).not.toMatch(/secret hash/i);
   }
 });
 

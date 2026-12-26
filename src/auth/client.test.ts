@@ -76,6 +76,27 @@ describe('AuthClient', () => {
     await expect(client.signIn(email, authHash)).rejects.toMatchObject({ code: 'other' });
   });
 
+  it('sends a human check token to the pre-authentication trigger in ClientMetadata (TPASS-140)', async () => {
+    amplify.signIn.mockResolvedValue({ isSignedIn: false, nextStep: { signInStep: 'CONFIRM_SIGN_IN_WITH_TOTP_CODE' } });
+    await client.signIn(email, authHash, 'XXXX.DUMMY.TOKEN.XXXX');
+    expect(amplify.signIn).toHaveBeenCalledWith({
+      username: email,
+      password: authHash,
+      options: { authFlowType: 'USER_SRP_AUTH', clientMetadata: { turnstile: 'XXXX.DUMMY.TOKEN.XXXX' } },
+    });
+  });
+
+  it('maps the trigger asking for a human check to check, and other trigger errors to other (TPASS-140)', async () => {
+    amplify.signIn.mockRejectedValue(
+      Object.assign(new Error('PreAuthentication failed with error human_check_required.'), { name: 'UserLambdaValidationException' }),
+    );
+    await expect(client.signIn(email, authHash)).rejects.toMatchObject({ code: 'check' });
+    amplify.signIn.mockRejectedValue(
+      Object.assign(new Error('PreAuthentication failed with error Task timed out.'), { name: 'UserLambdaValidationException' }),
+    );
+    await expect(client.signIn(email, authHash)).rejects.toMatchObject({ code: 'other' });
+  });
+
   it('maps a wrong password to credentials', async () => {
     amplify.signIn.mockRejectedValue(named('NotAuthorizedException'));
     await expect(client.signIn(email, authHash)).rejects.toMatchObject({ code: 'credentials' });
@@ -170,6 +191,21 @@ describe('AuthClient.resume', () => {
     expect(await storage.getItem(`${prefix}.idToken`)).toBe('id.jwt');
     // Only the refresh token is persisted; the new tokens stay in memory.
     expect(await persistent.keys()).toEqual([`${prefix}.refreshToken`]);
+  });
+
+  it('sends sign-in and refresh calls through the API sign-in proxy when one is given (DEC-037)', async () => {
+    vi.clearAllMocks();
+    const persistent = new MapStore();
+    const fetchFn = vi.fn(ok({ AccessToken: 'a', IdToken: 'i' }));
+    const proxy = 'https://api.example.test/cognito';
+    const client = new AuthClient('eu-central-1_pool', 'client-id', persistent, fetchFn as unknown as typeof fetch, proxy);
+    expect(amplify.configure).toHaveBeenCalledWith({
+      Auth: { Cognito: { userPoolId: 'eu-central-1_pool', userPoolClientId: 'client-id', userPoolEndpoint: proxy } },
+    });
+    await persistent.set(`${prefix}.refreshToken`, 'refresh-1');
+    amplify.fetchAuthSession.mockResolvedValue({ tokens: { idToken: { toString: () => 'i', payload: { email } } } });
+    await expect(client.resume()).resolves.toBe(email);
+    expect((fetchFn.mock.calls[0] as unknown as [string])[0]).toBe(proxy);
   });
 
   it('stores a rotated refresh token', async () => {
