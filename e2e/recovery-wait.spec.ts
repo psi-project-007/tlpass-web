@@ -11,7 +11,11 @@ import { captureApiSession, fakeEntries, seedEntries, vaultKeyFor } from './seed
 
 const offline = !process.env.TLPASS_E2E_URL;
 /** Past the reset wait, with room for the timer to run. */
-const PAST_WAIT_MS = offline ? 25_000 : 135_000;
+/**
+ * How late a reset timer may run past its completesAt. EventBridge Scheduler fires one-time
+ * schedules late: 15 to 38 s on dev (4 parallel resets, 2026-12-26). cmd/local is on time.
+ */
+const TIMER_SLACK_MS = offline ? 5_000 : 60_000;
 const NEW_MASTER = 'Purple-Lantern-Orbit-77';
 const REQUESTED = 'A recovery of your TLPass account without its authenticator was requested';
 const READY = 'You can finish the recovery of your TLPass account';
@@ -29,12 +33,21 @@ async function otherBrowser(browser: Browser, page: Page, email: string, key: st
   return { context, other, api: await session };
 }
 
-/** From the authenticator step: asks for the timed recovery. */
+/** From the authenticator step: asks for the timed recovery; returns when it is due (completesAt). */
 async function requestWait(page: Page) {
   await expect(page.getByLabel('Code from your authenticator app')).toBeVisible({ timeout: 30_000 });
+  const answer = page.waitForResponse((r) => r.url().endsWith('/recovery/request-wait') && r.request().method() === 'POST');
   await page.getByRole('button', { name: 'I lost my authenticator too' }).click();
+  const { completesAt } = await (await answer).json();
   await expect(page.getByRole('heading', { name: 'Recovery requested' })).toBeVisible({ timeout: 30_000 });
+  return Date.parse(completesAt);
 }
+
+async function waitUntil(page: Page, time: number) {
+  if (time > Date.now()) await page.waitForTimeout(time - Date.now());
+}
+
+const ready = async (page: Page, email: string) => (await inboxNotices(page, email)).some((n) => n.startsWith(READY));
 
 test('a lost phone too: the wait, alerts, a new password and authenticator, entries unchanged', { tag: '@waits' }, async ({ page, browser }) => {
   test.setTimeout(offline ? 360_000 : 720_000);
@@ -56,7 +69,7 @@ test('a lost phone too: the wait, alerts, a new password and authenticator, entr
   // Story AC1: email code and recovery key start the request.
   await openForgot(page);
   await emailAndKey(page, email, words, await currentCode(page, email));
-  await requestWait(page);
+  const due = await requestWait(page);
   await page.screenshot({ path: test.info().outputPath('recovery-requested.png') });
 
   // Story AC2: the email has the cancel link, and a signed-in session shows the request.
@@ -72,9 +85,11 @@ test('a lost phone too: the wait, alerts, a new password and authenticator, entr
   expect(await inboxNotices(page, email)).not.toContainEqual(expect.stringContaining(READY));
   expect((await fetch(`${otherApi.base}/items`, { headers: otherApi.headers })).status, 'other session during the wait').toBe(200);
 
-  // After the wait: the old authenticator is off, other sessions ended, and an email says so.
-  await page.waitForTimeout(PAST_WAIT_MS);
-  await expect.poll(() => inboxNotices(page, email), { timeout: 30_000 }).toContainEqual(expect.stringContaining(READY));
+  // Not before the wait (5 s for the clocks)...
+  await waitUntil(page, due - 5_000);
+  expect(await ready(page, email)).toBe(false);
+  // ...but after it: the old authenticator is off, other sessions ended, and an email says so.
+  await expect.poll(() => ready(page, email), { timeout: due + TIMER_SLACK_MS - Date.now(), intervals: [3_000] }).toBe(true);
   expect((await fetch(`${otherApi.base}/items`, { headers: otherApi.headers })).status, 'other session after the wait').toBe(401);
   await context.close();
 
@@ -126,17 +141,17 @@ test('a cancelled request never completes and the account stays as it was', { ta
 
   await openForgot(page);
   await emailAndKey(page, email, words, await currentCode(page, email));
-  await requestWait(page);
+  const due = await requestWait(page);
   await expect.poll(() => inboxNotices(page, email), { timeout: 30_000 }).toContainEqual(expect.stringContaining(REQUESTED));
   const link = (await inboxNotices(page, email)).find((n) => n.startsWith(REQUESTED))!.split(' ').pop()!;
   await page.goto(link.replace(/^https?:\/\/[^/]+/, ''));
   await page.getByRole('button', { name: 'Cancel the reset' }).click();
   await expect(page.getByRole('heading', { name: 'Reset cancelled' })).toBeVisible({ timeout: 30_000 });
 
-  // Story AC6: past the timer nothing changed: the key still needs the authenticator, and the
-  // old password and authenticator still log in.
-  await page.waitForTimeout(PAST_WAIT_MS);
-  expect(await inboxNotices(page, email)).not.toContainEqual(expect.stringContaining(READY));
+  // Story AC6: past the timer and its slack nothing changed: the key still needs the
+  // authenticator, and the old password and authenticator still log in.
+  await waitUntil(page, due + TIMER_SLACK_MS);
+  expect(await ready(page, email)).toBe(false);
   await openForgot(page);
   await emailAndKey(page, email, words, await currentCode(page, email));
   await expect(page.getByLabel('Code from your authenticator app')).toBeVisible({ timeout: 30_000 });
