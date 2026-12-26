@@ -15,19 +15,24 @@ const wrongCode = (key: string) => String((Number(totpCode(key)) + 1) % 1_000_00
 
 /**
  * A time for a TOTP code in a 30-second step no earlier code used (Cognito refuses a code used
- * twice), within one step of now; waits for the next step when all three are used.
+ * twice): the current step while at least 8 seconds of it are left, or the next one. Never the
+ * previous step: by the time the code is sent (key derivation, SRP) it can be two steps old,
+ * outside Cognito's window. That was the DEV failure at "another browser logs in with the old
+ * password". Waits for a new step when both are used.
  */
 function codeTimes() {
   const used = new Set<number>([Math.floor(Date.now() / 30_000)]); // sign-up
   return async (): Promise<number> => {
     for (;;) {
-      const now = Math.floor(Date.now() / 30_000);
-      const free = [now, now + 1, now - 1].find((s) => !used.has(s));
+      const t = Date.now();
+      const now = Math.floor(t / 30_000);
+      const steps = 30_000 - (t % 30_000) >= 8_000 ? [now, now + 1] : [now + 1];
+      const free = steps.find((s) => !used.has(s));
       if (free !== undefined) {
         used.add(free);
         return free * 30_000 + 15_000;
       }
-      await new Promise((r) => setTimeout(r, (now + 1) * 30_000 - Date.now() + 500));
+      await new Promise((r) => setTimeout(r, (now + 1) * 30_000 - t + 500));
     }
   };
 }

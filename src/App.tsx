@@ -416,8 +416,13 @@ export function App() {
    * while it loads wins (the key is no longer this one), and a failure locks properly, dropping
    * the key, so this tab neither answers key requests nor ignores the next shared unlock.
    */
+  // Set while this tab steps aside for another tab's sign-in replacement (TLP-007).
+  const handedOverRef = useRef(false);
   const openSharedKey = useCallback(
     async (key: CryptoKey) => {
+      // Never while this tab needs the master password typed here (TLP-007), whichever path
+      // the shared key came by.
+      if (needPassword()) return;
       vaultStore.open(key);
       setScreen({ name: 'busy', label: 'Decrypting your vault…' });
       try {
@@ -499,10 +504,13 @@ export function App() {
         // the reload that ends a handover: that tab asks for the master password again.
         const key = needPassword() ? null : await requestKey(sub);
         if (!current) return;
-        if (key) {
+        // A handover that began while the request was out makes its answer void (TLP-007).
+        if (key && !needPassword()) {
           await openSharedKey(key);
           return;
         }
+        // Stepped aside meanwhile: the handover's busy screen stays, and its end reloads.
+        if (handedOverRef.current) return;
         setScreen({ name: 'locked' }, { replace: true });
       } else {
         setScreen(startPath === '/login' ? loginScreen() : (PUBLIC[startPath] ?? loginScreen()), { replace: true });
@@ -539,7 +547,7 @@ export function App() {
   // While a tab replaces the shared sign-in (TLP-007), the old one's 401s are expected: a
   // logout then would clear the stored tokens of the new sign-in.
   const replacingSignIn = useRef(false);
-  const handedOver = useRef(false);
+  const handedOver = handedOverRef;
   useEffect(() => {
     setUnauthorizedHandler(() => {
       if (!replacingSignIn.current && !handedOver.current) void logout();
