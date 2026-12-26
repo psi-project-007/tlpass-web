@@ -185,7 +185,7 @@ export function ResetBanner({
 }: {
   completesAt: string;
   onCancel: () => Promise<void>;
-  /** 'recovery': a recovery without the authenticator (TLP-039). */
+  /** 'recovery': a recovery without the authenticator (TLP-039); 'startOver': TLP-042. */
   type?: string;
   /** The recovery's wait is over and it can be finished. */
   ready?: boolean;
@@ -205,10 +205,14 @@ export function ResetBanner({
   return (
     <section
       className="warning verify-banner"
-      aria-label={type === 'recovery' ? 'Account recovery pending' : 'Two-step login reset pending'}
+      aria-label={
+        type === 'startOver' ? 'Account reset pending' : type === 'recovery' ? 'Account recovery pending' : 'Two-step login reset pending'
+      }
     >
       <p>
-        {type !== 'recovery' ? (
+        {type === 'startOver' ? (
+          <strong>Every entry in this account will be deleted for good on {resetTime(completesAt)}, to start the account over.</strong>
+        ) : type !== 'recovery' ? (
           <strong>Two-step login will be reset on {resetTime(completesAt)}.</strong>
         ) : ready ? (
           <strong>A recovery of your account without its authenticator can now be finished.</strong>

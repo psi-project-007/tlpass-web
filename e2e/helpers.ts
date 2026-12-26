@@ -101,7 +101,7 @@ export function totpCode(key: string, epochMs = Date.now()): string {
 }
 
 /** On /setup-mfa: turns on two-step login, stopping on the recovery key screen. */
-async function turnOnTwoStep(page: Page): Promise<{ key: string; words: string[] }> {
+export async function turnOnTwoStep(page: Page): Promise<{ key: string; words: string[] }> {
   const key = await readTotpKey(page);
   await page.locator('input[name=code]').fill(totpCode(key));
   await page.getByRole('button', { name: 'Turn on two-step login' }).click();
@@ -111,7 +111,7 @@ async function turnOnTwoStep(page: Page): Promise<{ key: string; words: string[]
 }
 
 /** On the recovery key screen: confirms the words, ending in the empty vault. */
-async function confirmRecoveryWords(page: Page, words: string[]) {
+export async function confirmRecoveryWords(page: Page, words: string[]) {
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Continue' }).click();
   for (const input of await page.locator('input[name^=word-]').all()) {

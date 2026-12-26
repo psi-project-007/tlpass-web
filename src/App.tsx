@@ -16,7 +16,7 @@ import {
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys, newRecoveryKey, recoveredMasterSlot, recoveryKeys, recoveryVerifier } from './lib/keys';
-import { ForgotPassword } from './screens/ForgotPassword';
+import { ForgotPassword, type StartOverResult } from './screens/ForgotPassword';
 import { LostMfa, ResetBanner, ResetCancel, ResetCancelError, resetTime } from './screens/LostMfa';
 import { DeleteAccount, Goodbye } from './screens/DeleteAccount';
 import { decryptAll } from './vault/load';
@@ -526,8 +526,10 @@ export function App() {
   const forgot = useRef<{
     email: string;
     token: string;
-    slotKey: CryptoKey;
+    slotKey?: CryptoKey;
     slot?: { kdf: KdfSettings; recovery: string };
+    /** TLP-042: the token only sets the new master password of an emptied account. */
+    startOver?: boolean;
   } | null>(null);
 
   const forgotStart = async (mail: string) => {
@@ -599,9 +601,64 @@ export function App() {
     f.slot = { kdf: res.kdf, recovery: res.slots.recovery };
   };
 
+  /**
+   * TLP-042 (TPASS-234): the recovery key is lost too. The reset always waits 72 hours, also
+   * when the authenticator is still at hand (Mohamed, 2026-12-20): proving an authenticator
+   * code would replace the password at Cognito before the owner could cancel. After the wait
+   * the email code alone goes on to the new master password.
+   */
+  const forgotStartOver = async (mail: string, code: string): Promise<StartOverResult> => {
+    let res: Awaited<ReturnType<typeof api.recoveryStartOver>>;
+    try {
+      res = await api.recoveryStartOver({ email: mail, code });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.code === 'invalid_code') throw new Error('That code is not right. Check the email and try again.');
+        if (err.code === 'code_expired') throw new Error('That code has expired. Go back to log in and start again.');
+        if (err.code === 'code_locked') throw new Error('Too many wrong codes. Go back to log in and start again.');
+        if (err.code === 'start_over_in_progress') throw new Error('The reset is still deleting your entries. Try again in a minute.');
+        if (err.code === 'change_in_progress') throw new Error('A master password change is still running. Try again in a few minutes.');
+        if (err.code === 'reset_pending') {
+          const at = (err.body as { completesAt?: string } | undefined)?.completesAt;
+          throw new Error(at ? `A reset is already waiting. It completes on ${resetTime(at)}.` : 'A reset is already waiting.');
+        }
+      }
+      throw new Error('Something went wrong. Try again.');
+    }
+    if (res.recoveryToken) {
+      forgot.current = { email: mail, token: res.recoveryToken, startOver: true };
+      return { done: true };
+    }
+    return { completesAt: res.completesAt ?? '' };
+  };
+
+  /** TLP-042: the new master password of an emptied account; the usual login then sets up a fresh vault. */
+  const startOverComplete = async (f: { email: string; token: string }, password: string) => {
+    const { kdf } = await api.prelogin(f.email);
+    const keys = await deriveKeys(password, f.email, kdf);
+    try {
+      await api.recoveryComplete({ recoveryToken: f.token, authHash: keys.authHash });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'invalid_token') {
+        releaseRecoveryHandover();
+        throw new Error('This reset has expired. Start again from the first step.');
+      }
+      throw new Error('Something went wrong. Try again.');
+    }
+    forgot.current = null;
+    await auth.passwordChanged(f.email, keys.authHash);
+    try {
+      await login(f.email, password);
+    } catch {
+      releaseRecoveryHandover();
+      setScreen({ name: 'login', error: 'Your master password was set. Log in with it to set up your fresh vault.' });
+    }
+  };
+
   const forgotComplete = async (password: string) => {
     const f = forgot.current;
-    if (!f?.slot) throw new Error('Start again from the first step.');
+    if (f?.startOver) return startOverComplete(f, password);
+    if (!f?.slot || !f.slotKey) throw new Error('Start again from the first step.');
     const keys = await deriveKeys(password, f.email, f.slot.kdf);
     let masterSlot: string;
     try {
@@ -1220,9 +1277,14 @@ export function App() {
     const current = screenRef.current;
     if (current.name === 'busy' || PATHS[current.name] === location.pathname) return;
     const target = PUBLIC[location.pathname];
+    if (target && current.name === 'forgotPassword') {
+      // Leaving the recovery form by the address abandons it, as Back does.
+      releaseRecoveryHandover();
+      forgot.current = null;
+    }
     if (target) setScreenState(target);
     else navigate(PATHS[current.name], { replace: true });
-  }, [location.pathname, navigate]);
+  }, [location.pathname, navigate, releaseRecoveryHandover]);
 
   /** True while a new recovery key is being stored after its step-up (the busy screen). */
   const keyBusy = useRef(false);
@@ -1644,8 +1706,11 @@ export function App() {
           onVerify={forgotVerify}
           onMfa={forgotMfa}
           onRequestWait={forgotRequestWait}
+          onStartOver={forgotStartOver}
           onComplete={forgotComplete}
           onBack={() => {
+            // A recovery's login may have asked the other tabs to wait: they stop waiting.
+            releaseRecoveryHandover();
             forgot.current = null;
             setScreen({ name: 'login' });
           }}
