@@ -13,7 +13,11 @@ import { accountLeftovers, tableName } from './table';
 // vault, and an email confirms it. Fake data only; offline and on dev (TLPASS_E2E_URL).
 
 const offline = !process.env.TLPASS_E2E_URL;
-const PAST_WAIT_MS = offline ? 25_000 : 135_000;
+/**
+ * How late a reset timer may run past its completesAt. EventBridge Scheduler fires one-time
+ * schedules late: 15 to 38 s on dev (4 parallel resets, 2026-12-26). cmd/local is on time.
+ */
+const TIMER_SLACK_MS = offline ? 5_000 : 60_000;
 const NEW_MASTER = 'Purple-Lantern-Orbit-77';
 const REQUESTED = 'A reset of your TLPass account that deletes every entry was requested';
 const READY = 'Your TLPass account was reset: set it up again';
@@ -41,6 +45,21 @@ async function toStartOver(page: Page, email: string) {
   await page.getByRole('checkbox').check();
   await page.locator('input[name=email-code]').fill(code);
 }
+
+/** Clicks the start-over button and returns when the reset is due (the API's completesAt). */
+async function requestStartOver(page: Page) {
+  const answer = page.waitForResponse((r) => r.url().endsWith('/recovery/start-over') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Delete everything and start over' }).click();
+  const { completesAt } = await (await answer).json();
+  await expect(page.getByRole('heading', { name: 'Reset requested' })).toBeVisible({ timeout: 30_000 });
+  return Date.parse(completesAt);
+}
+
+async function waitUntil(page: Page, time: number) {
+  if (time > Date.now()) await page.waitForTimeout(time - Date.now());
+}
+
+const ready = async (page: Page, email: string) => (await inboxNotices(page, email)).some((n) => n.startsWith(READY));
 
 /** New master password, then a new authenticator and recovery key, ending in the empty vault. */
 async function setUpAgain(page: Page, oldKey: string) {
@@ -76,8 +95,7 @@ test('the reset waits, with alerts, then the email code finishes it', { tag: '@w
   await toStartOver(page, email);
   await expect(page.locator('input[name=mfa-code]')).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath('start-over-warning.png') });
-  await page.getByRole('button', { name: 'Delete everything and start over' }).click();
-  await expect(page.getByRole('heading', { name: 'Reset requested' })).toBeVisible({ timeout: 30_000 });
+  const due = await requestStartOver(page);
 
   // Story AC4: the email has a cancel link and a signed-in session shows the reset; nothing
   // is deleted before the wait.
@@ -88,9 +106,11 @@ test('the reset waits, with alerts, then the email code finishes it', { tag: '@w
   await expect(other.locator('.nav', { hasText: 'All entries' }).locator('.count')).toHaveText('3');
   expect(await inboxNotices(page, email)).not.toContainEqual(expect.stringContaining(READY));
 
-  // After the wait: entries gone, sessions ended, and an email says to set the account up again.
-  await page.waitForTimeout(PAST_WAIT_MS);
-  await expect.poll(() => inboxNotices(page, email), { timeout: 30_000 }).toContainEqual(expect.stringContaining(READY));
+  // Not before the wait (5 s for the clocks)...
+  await waitUntil(page, due - 5_000);
+  expect(await ready(page, email)).toBe(false);
+  // ...but after it: entries gone, sessions ended, and an email says to set the account up again.
+  await expect.poll(() => ready(page, email), { timeout: due + TIMER_SLACK_MS - Date.now(), intervals: [3_000] }).toBe(true);
   checkTable(userId, email, 'after the wait');
   await context.close();
 
@@ -107,16 +127,16 @@ test('a cancelled reset never runs and every entry stays', { tag: '@waits' }, as
   const at = codeTimes();
 
   await toStartOver(page, email);
-  await page.getByRole('button', { name: 'Delete everything and start over' }).click();
-  await expect(page.getByRole('heading', { name: 'Reset requested' })).toBeVisible({ timeout: 30_000 });
+  const due = await requestStartOver(page);
   await expect.poll(() => inboxNotices(page, email), { timeout: 30_000 }).toContainEqual(expect.stringContaining(REQUESTED));
   const link = (await inboxNotices(page, email)).find((n) => n.startsWith(REQUESTED))!.split(' ').pop()!;
   await page.goto(link.replace(/^https?:\/\/[^/]+/, ''));
   await page.getByRole('button', { name: 'Cancel the reset' }).click();
   await expect(page.getByRole('heading', { name: 'Reset cancelled' })).toBeVisible({ timeout: 30_000 });
 
-  await page.waitForTimeout(PAST_WAIT_MS);
-  expect(await inboxNotices(page, email)).not.toContainEqual(expect.stringContaining(READY));
+  // Past the timer and its slack nothing ran.
+  await waitUntil(page, due + TIMER_SLACK_MS);
+  expect(await ready(page, email)).toBe(false);
   await logIn(page, email, key, await at());
   await expect(page.locator('.nav', { hasText: 'All entries' }).locator('.count')).toHaveText('3', { timeout: 30_000 });
 });
