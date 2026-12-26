@@ -17,7 +17,7 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys, newRecoveryKey, recoveredMasterSlot, recoveryKeys, recoveryVerifier } from './lib/keys';
 import { ForgotPassword } from './screens/ForgotPassword';
-import { LostMfa, ResetBanner, ResetCancel, resetTime } from './screens/LostMfa';
+import { LostMfa, ResetBanner, ResetCancel, ResetCancelError, resetTime } from './screens/LostMfa';
 import { DeleteAccount, Goodbye } from './screens/DeleteAccount';
 import { decryptAll } from './vault/load';
 import { withinHistoryRule } from './vault/entry';
@@ -91,7 +91,9 @@ export const MAX_WRONG_UNLOCKS = 5;
 export const WRONG_UNLOCK_LOGOUT = 'Too many wrong master passwords. For your safety you were logged out. Log in again.';
 /** Shown on /login when the sign-in for a master password change could not finish (TLP-007). */
 /** TLP-008: the same answer for a wrong email, password or recovery key. */
-export const RESET_REFUSED = 'Email, master password or recovery key is not right.';
+export /** 409 reset_completing: the wait is over and the reset's steps are running (TLP-039). */
+const RESET_COMPLETING = 'The wait is over and the reset is running now, so it can no longer be cancelled.';
+const RESET_REFUSED = 'Email, master password or recovery key is not right.';
 /** TLP-008: after 5 wrong recovery keys in a row. */
 /** TLP-038: a wrong recovery key on 'forgot master password'. */
 export const WRONG_RECOVERY_KEY = 'That recovery key is not right.';
@@ -537,11 +539,12 @@ export function App() {
     }
   };
 
-  const forgotVerify = async (mail: string, code: string, words: string[]) => {
+  /** Resolves to the next step: the authenticator code, or straight to the new password after a waited recovery (TLP-039). */
+  const forgotVerify = async (mail: string, code: string, words: string[]): Promise<'mfa' | 'password'> => {
     const keys = await recoveryKeys(words);
-    let token: string;
+    let res: Awaited<ReturnType<typeof api.recoveryVerify>>;
     try {
-      token = (await api.recoveryVerify({ email: mail, code, verifier: keys.verifier })).recoveryToken;
+      res = await api.recoveryVerify({ email: mail, code, verifier: keys.verifier });
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.code === 'invalid_code') throw new Error('That code is not right. Check the email and try again.');
@@ -552,7 +555,30 @@ export function App() {
       }
       throw new Error('Something went wrong. Try again.');
     }
-    forgot.current = { email: mail, token, slotKey: keys.slotKey };
+    forgot.current = { email: mail, token: res.recoveryToken, slotKey: keys.slotKey };
+    if (res.waited && res.kdf && res.slots) {
+      forgot.current.slot = { kdf: res.kdf, recovery: res.slots.recovery };
+      return 'password';
+    }
+    return 'mfa';
+  };
+
+  /** TLP-039: the authenticator is lost too. Resolves to when the wait ends. */
+  const forgotRequestWait = async (): Promise<string> => {
+    const f = forgot.current;
+    if (!f) throw new Error('Start again from the first step.');
+    try {
+      const { completesAt } = await api.recoveryRequestWait(f.token);
+      forgot.current = null;
+      return completesAt;
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'reset_pending') {
+        const at = (err.body as { completesAt?: string } | undefined)?.completesAt;
+        throw new Error(at ? `A reset is already waiting. It completes on ${resetTime(at)}.` : 'A reset is already waiting.');
+      }
+      if (err instanceof ApiError && err.code === 'invalid_token') throw new Error('This recovery has expired. Start again from the first step.');
+      throw new Error('Something went wrong. Try again.');
+    }
   };
 
   const forgotMfa = async (code: string) => {
@@ -616,6 +642,7 @@ export function App() {
       return true;
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return false;
+      if (err instanceof ApiError && err.code === 'reset_completing') throw new ResetCancelError(RESET_COMPLETING);
       throw err;
     }
   };
@@ -625,6 +652,7 @@ export function App() {
     try {
       await api.cancelPendingReset();
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'reset_completing') throw new ResetCancelError(RESET_COMPLETING);
       if (!(err instanceof ApiError && err.status === 404)) throw err;
     }
     showReset(null);
@@ -1615,6 +1643,7 @@ export function App() {
           onStart={forgotStart}
           onVerify={forgotVerify}
           onMfa={forgotMfa}
+          onRequestWait={forgotRequestWait}
           onComplete={forgotComplete}
           onBack={() => {
             forgot.current = null;
@@ -1707,7 +1736,14 @@ export function App() {
               onVerified={markVerified}
             />
           )}
-          {pendingReset && <ResetBanner completesAt={pendingReset.completesAt} onCancel={cancelPendingReset} />}
+          {pendingReset && (
+            <ResetBanner
+              completesAt={pendingReset.completesAt}
+              type={pendingReset.type}
+              ready={pendingReset.ready}
+              onCancel={cancelPendingReset}
+            />
+          )}
           <Vault email={email} entries={entries} actions={actions} />
           {idleWarning}
         </>

@@ -27,9 +27,13 @@ export interface Profile {
 }
 
 export interface PendingReset {
-  type: 'mfa';
+  /** 'recovery': a recovery without the authenticator (TLP-039). */
+  type: 'mfa' | 'recovery';
   startedAt: string;
   completesAt: string;
+  /** A recovery whose wait is over (until readyUntil). */
+  ready?: boolean;
+  readyUntil?: string;
 }
 
 export type Priority = 'high' | 'medium' | 'low';
@@ -169,7 +173,13 @@ export const api = {
    */
   recoveryStart: (email: string) => request<void>('POST', '/recovery/start', { email }, false),
   recoveryVerify: (body: { email: string; code: string; verifier: string }) =>
-    request<{ recoveryToken: string }>('POST', '/recovery/verify', body, false),
+    request<{ recoveryToken: string; waited?: boolean; kdf?: KdfSettings; slots?: { recovery: string } }>('POST', '/recovery/verify', body, false),
+  /**
+   * TLP-039: the authenticator is lost too. Starts a timed recovery (72 hours) with an emailed
+   * cancel link; after it, verify releases the slot without MFA. 409 reset_pending.
+   */
+  recoveryRequestWait: (recoveryToken: string) =>
+    request<{ completesAt: string }>('POST', '/recovery/request-wait', { recoveryToken }, false),
   recoveryMfa: (body: { recoveryToken: string; code: string }) =>
     request<{ kdf: KdfSettings; slots: { recovery: string } }>('POST', '/recovery/mfa', body, false),
   recoveryComplete: (body: { recoveryToken: string; kdf: KdfSettings; masterSlot: string; authHash: string }) =>

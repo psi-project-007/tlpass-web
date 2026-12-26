@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { LostMfa, ResetBanner, ResetCancel } from './LostMfa';
+import { LostMfa, ResetBanner, ResetCancel, ResetCancelError } from './LostMfa';
 
 // TPASS-151 (TLP-008). Fake data only: a published BIP-39 test vector and made-up addresses.
 const VECTOR = 'legal winner thank year wave sausage worth useful legal winner thank yellow'.split(' ');
@@ -80,6 +80,26 @@ describe('ResetCancel', () => {
     expect(await screen.findByRole('heading', { name: 'Link not valid' })).toBeTruthy();
   });
 
+  it('shows that a running reset can no longer be cancelled, and not a connection error', async () => {
+    window.history.replaceState(null, '', '/reset/cancel#user1.secret');
+    const cancel = vi.fn(async () => {
+      throw new ResetCancelError('The wait is over and the reset is running now, so it can no longer be cancelled.');
+    });
+    render(<ResetCancel cancel={cancel} onLogin={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel the reset' }));
+    expect(await screen.findByText('The wait is over and the reset is running now, so it can no longer be cancelled.')).toBeTruthy();
+    expect(screen.queryByText(/Check your connection/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel the reset' })).toBeNull();
+  });
+
+  it('keeps the retry for a connection failure', async () => {
+    window.history.replaceState(null, '', '/reset/cancel#user1.secret');
+    render(<ResetCancel cancel={vi.fn(async () => Promise.reject(new Error('offline')))} onLogin={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel the reset' }));
+    expect(await screen.findByText('Could not cancel. Check your connection and try again.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cancel the reset' })).toBeTruthy();
+  });
+
   it('without a link, says so at once', () => {
     window.history.replaceState(null, '', '/reset/cancel');
     render(<ResetCancel cancel={vi.fn()} onLogin={vi.fn()} />);
@@ -100,5 +120,16 @@ describe('ResetBanner', () => {
     render(<ResetBanner completesAt={COMPLETES} onCancel={vi.fn(async () => { throw new Error('offline'); })} />);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel the reset' }));
     expect(await screen.findByText('Could not cancel. Try again.')).toBeTruthy();
+  });
+});
+
+describe('ResetBanner cancel errors', () => {
+  it('says why a cancel that came too late did not go through', async () => {
+    const onCancel = vi.fn(async () => {
+      throw new ResetCancelError('The wait is over and the reset is running now, so it can no longer be cancelled.');
+    });
+    render(<ResetBanner completesAt="2026-12-19T10:00:00Z" type="recovery" onCancel={onCancel} />);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel the reset" }));
+    expect(await screen.findByText('The wait is over and the reset is running now, so it can no longer be cancelled.')).toBeInTheDocument();
   });
 });

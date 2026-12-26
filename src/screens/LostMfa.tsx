@@ -110,7 +110,8 @@ export function LostMfa({
  */
 export function ResetCancel({ cancel, onLogin }: { cancel: (link: string) => Promise<boolean>; onLogin: () => void }) {
   const link = useMemo(() => window.location.hash.replace(/^#/, ''), []);
-  const [state, setState] = useState<'ready' | 'busy' | 'done' | 'invalid' | 'error'>(link ? 'ready' : 'invalid');
+  const [state, setState] = useState<'ready' | 'busy' | 'done' | 'invalid' | 'error' | 'refused'>(link ? 'ready' : 'invalid');
+  const [refusal, setRefusal] = useState('');
 
   // The address no longer needs the link once it is read.
   useEffect(() => {
@@ -121,15 +122,30 @@ export function ResetCancel({ cancel, onLogin }: { cancel: (link: string) => Pro
     setState('busy');
     try {
       setState((await cancel(link)) ? 'done' : 'invalid');
-    } catch {
-      setState('error');
+    } catch (err) {
+      // The server's refusal (the reset is already running) is final; anything else may pass.
+      if (err instanceof ResetCancelError) {
+        setRefusal(err.message);
+        setState('refused');
+      } else setState('error');
     }
   };
 
   if (state === 'done') {
     return (
       <Card title="Reset cancelled" subtitle="Two-step login stays as it was.">
-        <p role="status">Your authenticator keeps working. If you did not ask for the reset, change your master password.</p>
+        <p role="status">
+          Your authenticator keeps working. If you did not ask for the reset, change your master password; if it was a recovery,
+          someone has your recovery key, so create a new one in Settings.
+        </p>
+        <div className="actions end"><button className="primary" onClick={onLogin}>Log in</button></div>
+      </Card>
+    );
+  }
+  if (state === 'refused') {
+    return (
+      <Card title="Reset not cancelled" subtitle="It can no longer be stopped.">
+        <p role="alert">{refusal}</p>
         <div className="actions end"><button className="primary" onClick={onLogin}>Log in</button></div>
       </Card>
     );
@@ -143,7 +159,10 @@ export function ResetCancel({ cancel, onLogin }: { cancel: (link: string) => Pro
     );
   }
   return (
-    <Card title="Cancel the two-step login reset?" subtitle="Someone asked to reset two-step login on your account.">
+    <Card
+      title="Cancel the reset?"
+      subtitle="Someone asked to reset two-step login on your account, or to recover it without its authenticator."
+    >
       {state === 'error' && <ErrorText>Could not cancel. Check your connection and try again.</ErrorText>}
       <div className="actions end">
         <button className="primary" onClick={() => void run()} disabled={state === 'busy'} autoFocus>
@@ -154,8 +173,23 @@ export function ResetCancel({ cancel, onLogin }: { cancel: (link: string) => Pro
   );
 }
 
+/** A cancel the server refused for a reason the banner shows as it is (its message). */
+export class ResetCancelError extends Error {}
+
 /** TLP-008: shown above the vault on every signed-in device while a reset is pending. */
-export function ResetBanner({ completesAt, onCancel }: { completesAt: string; onCancel: () => Promise<void> }) {
+export function ResetBanner({
+  completesAt,
+  onCancel,
+  type = 'mfa',
+  ready = false,
+}: {
+  completesAt: string;
+  onCancel: () => Promise<void>;
+  /** 'recovery': a recovery without the authenticator (TLP-039). */
+  type?: string;
+  /** The recovery's wait is over and it can be finished. */
+  ready?: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const cancel = async () => {
@@ -163,15 +197,25 @@ export function ResetBanner({ completesAt, onCancel }: { completesAt: string; on
     setError('');
     try {
       await onCancel();
-    } catch {
-      setError('Could not cancel. Try again.');
+    } catch (err) {
+      setError(err instanceof ResetCancelError ? err.message : 'Could not cancel. Try again.');
       setBusy(false);
     }
   };
   return (
-    <section className="warning verify-banner" aria-label="Two-step login reset pending">
+    <section
+      className="warning verify-banner"
+      aria-label={type === 'recovery' ? 'Account recovery pending' : 'Two-step login reset pending'}
+    >
       <p>
-        <strong>Two-step login will be reset on {resetTime(completesAt)}.</strong> If you did not ask for this, cancel it now.
+        {type !== 'recovery' ? (
+          <strong>Two-step login will be reset on {resetTime(completesAt)}.</strong>
+        ) : ready ? (
+          <strong>A recovery of your account without its authenticator can now be finished.</strong>
+        ) : (
+          <strong>Your account will be ready for recovery without its authenticator on {resetTime(completesAt)}.</strong>
+        )}{' '}
+        If you did not ask for this, cancel it now.
       </p>
       <ErrorText>{error}</ErrorText>
       <button className="primary" onClick={() => void cancel()} disabled={busy}>
