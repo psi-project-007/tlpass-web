@@ -34,8 +34,22 @@ import { useSleepLock } from './vault/sleepLock';
 import { SessionsScreen } from './vault/Sessions';
 import { newMasterSlot, openMasterSlot } from './vault/master';
 import { cursorAfterLoad, mergeChanges, mergeFullRead, replaceIfNewer, startPolling, syncOnce } from './vault/sync';
-import { announceUnlock, listenToTabs, requestKey } from './vault/tabs';
+import { announceUnlock, listenToTabs, passwordGiven, passwordRequired, requestKey, requirePassword } from './vault/tabs';
 import { SettingsScreen } from './vault/Settings';
+
+/**
+ * TLP-007: set while this tab must be opened with the master password (it stepped aside for
+ * another tab's master password change). Kept in window.name across reloads; this copy also
+ * holds it when the name cannot be written.
+ */
+let mustTypePassword = passwordRequired();
+function needPassword(): boolean {
+  return mustTypePassword || passwordRequired();
+}
+function gavePassword() {
+  mustTypePassword = false;
+  passwordGiven();
+}
 import { PendingChangeError, WrongPasswordError, vaultStore } from './vault/store';
 
 type Screen =
@@ -294,6 +308,7 @@ export function App() {
     applyProfile(profile);
     const opened = await openMasterSlot(profile.slots, wk);
     vaultStore.open(opened.vaultKey);
+    gavePassword();
     wrappingKey.current = null;
     if ((opened.pending || profile.masterChangeUnfinished) && authHash) {
       // A master password change stopped half-way, and this login used its new password: the
@@ -485,8 +500,13 @@ export function App() {
    * while it loads wins (the key is no longer this one), and a failure locks properly, dropping
    * the key, so this tab neither answers key requests nor ignores the next shared unlock.
    */
+  // Set while this tab steps aside for another tab's sign-in replacement (TLP-007).
+  const handedOverRef = useRef(false);
   const openSharedKey = useCallback(
     async (key: CryptoKey) => {
+      // Never while this tab needs the master password typed here (TLP-007), whichever path
+      // the shared key came by.
+      if (needPassword()) return;
       vaultStore.open(key);
       setScreen({ name: 'busy', label: 'Decrypting your vault…' });
       try {
@@ -564,13 +584,17 @@ export function App() {
       if (mail && sub) {
         userId.current = sub;
         setEmail(mail);
-        // Another tab that is unlocked shares its key (TLP-019); else the unlock screen.
-        const key = await requestKey(sub);
+        // Another tab that is unlocked shares its key (TLP-019); else the unlock screen. Not on
+        // the reload that ends a handover: that tab asks for the master password again.
+        const key = needPassword() ? null : await requestKey(sub);
         if (!current) return;
-        if (key) {
+        // A handover that began while the request was out makes its answer void (TLP-007).
+        if (key && !needPassword()) {
           await openSharedKey(key);
           return;
         }
+        // Stepped aside meanwhile: the handover's busy screen stays, and its end reloads.
+        if (handedOverRef.current) return;
         setScreen({ name: 'locked' }, { replace: true });
       } else {
         setScreen(startPath === '/login' ? loginScreen() : (PUBLIC[startPath] ?? loginScreen()), { replace: true });
@@ -594,7 +618,8 @@ export function App() {
         // A step-up already under way has ended this tab's sign-in: log out to a fresh login.
         onLock: () => halfSteppedUpRef.current() || lockTab(false),
         onUnlock: (key) => {
-          if (screenNameRef.current !== 'locked') return;
+          // A tab that stepped aside for a master password change takes no shared key.
+          if (screenNameRef.current !== 'locked' || needPassword()) return;
           void openSharedKey(key);
         },
       }),
@@ -606,7 +631,7 @@ export function App() {
   // While a tab replaces the shared sign-in (TLP-007), the old one's 401s are expected: a
   // logout then would clear the stored tokens of the new sign-in.
   const replacingSignIn = useRef(false);
-  const handedOver = useRef(false);
+  const handedOver = handedOverRef;
   useEffect(() => {
     setUnauthorizedHandler(() => {
       if (!replacingSignIn.current && !handedOver.current) void logout();
@@ -630,6 +655,15 @@ export function App() {
   // failed step-up there logs out, which this tab hears as a logout.
   useEffect(() => {
     let fallback: ReturnType<typeof setTimeout> | undefined;
+    let stored = false;
+    // Loads afresh. When the requirement could not be stored, a reload would forget it: the
+    // tab stays on this page, locked, and the unlock reads the profile afresh instead.
+    const afterHandover = () => {
+      clearTimeout(fallback);
+      if (stored) return window.location.reload();
+      handedOver.current = false;
+      setScreenState({ name: 'locked' });
+    };
     const stop = onHandoverElsewhere((phase) => {
       if (!userId.current || replacingSignIn.current) return;
       if (phase === 'handover') {
@@ -637,9 +671,12 @@ export function App() {
         vaultStore.clear();
         wrappingKey.current = null;
         setScreenState({ name: 'busy', label: 'Your sign-in is being renewed in another tab…' });
-        fallback = setTimeout(() => window.location.reload(), 10 * 60_000);
+        // From now until a master password is typed here, no shared key opens this tab.
+        mustTypePassword = true;
+        stored = requirePassword();
+        fallback = setTimeout(afterHandover, 10 * 60_000);
       } else if (handedOver.current) {
-        window.location.reload();
+        afterHandover();
       }
     });
     return () => {
@@ -767,6 +804,7 @@ export function App() {
   const unlock = async (password: string): Promise<UnlockResult> => {
     try {
       await vaultStore.unlock(password, email, () => api.getProfile());
+      gavePassword();
     } catch (err) {
       if (err instanceof WrongPasswordError) return wrongUnlock();
       if (err instanceof PendingChangeError) {
