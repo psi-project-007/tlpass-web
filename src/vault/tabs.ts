@@ -102,3 +102,40 @@ export function requestKey(userId: string, ms = KEY_REQUEST_MS): Promise<CryptoK
     c.postMessage({ type: 'key-request', userId } satisfies TabMessage);
   });
 }
+
+/** window.name while this tab needs the master password (see requirePassword). */
+export const PASSWORD_REQUIRED_NAME = 'tlpass:password-required';
+
+/**
+ * After another tab replaced the shared sign-in for a master password change (TLP-007), this
+ * tab must be opened with the master password typed here, not with a key another tab shares.
+ * The requirement is kept in the tab's window.name until a password opens the vault: it is the
+ * tab's own, survives any number of reloads, and is not browser storage (TLP-016 clears
+ * sessionStorage at every start). It holds no secret, only this fixed marker.
+ */
+export function requirePassword(): boolean {
+  try {
+    window.name = PASSWORD_REQUIRED_NAME;
+    return window.name === PASSWORD_REQUIRED_NAME;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether this tab must be opened with the master password. Fails closed on an error. */
+export function passwordRequired(): boolean {
+  try {
+    return window.name === PASSWORD_REQUIRED_NAME;
+  } catch {
+    return true;
+  }
+}
+
+/** A master password opened the vault in this tab: shared keys open it again (TLP-019). */
+export function passwordGiven() {
+  try {
+    if (window.name === PASSWORD_REQUIRED_NAME) window.name = '';
+  } catch {
+    // Nothing kept that could be removed.
+  }
+}
