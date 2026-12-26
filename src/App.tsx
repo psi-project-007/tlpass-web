@@ -154,6 +154,15 @@ const PUBLIC: Partial<Record<string, Screen>> = {
   '/reset/cancel': { name: 'resetCancel' },
 };
 
+/**
+ * Signed-in pages that can be opened by their address, such as the new-device email's Sessions
+ * link (TLP-010 AC3): after the resume, or the login and unlock it needs, they open in place of
+ * the vault, once.
+ */
+const DEEP_LINKS: Partial<Record<string, Screen>> = {
+  '/settings/sessions': { name: 'sessions' },
+};
+
 /** Pages that work without a sign-in, so a new page does not try to resume one first. */
 const NO_RESUME = new Set(['/login', '/signup', '/lost-mfa', '/reset/cancel']);
 
@@ -171,6 +180,13 @@ export function App() {
     startPath: location.pathname,
     resumable: !NO_RESUME.has(location.pathname),
   }));
+  /** The page this page was opened at, while it waits for the vault to open (DEEP_LINKS). */
+  const deepLink = useRef<Screen | null>(DEEP_LINKS[location.pathname] ?? null);
+  const vaultScreen = useCallback((): Screen => {
+    const next = deepLink.current ?? { name: 'vault' };
+    deepLink.current = null;
+    return next;
+  }, []);
   const [screen, setScreenState] = useState<Screen>(() =>
     // Without a session, any URL that needs one asks to log in.
     resumable ? { name: 'busy', label: 'Opening TLPass…' } : (startPath === '/login' ? loginScreen() : (PUBLIC[startPath] ?? loginScreen())),
@@ -296,8 +312,8 @@ export function App() {
     setScreen({ name: 'busy', label: 'Decrypting your vault…' });
     await loadEntries();
     if (!key || vaultStore.key !== key) return;
-    setScreen({ name: 'vault' });
-  }, [loadEntries]);
+    setScreen(vaultScreen());
+  }, [loadEntries, vaultScreen]);
 
   /** After Cognito accepts the code: load the profile, or create the vault on first sign-in. */
   const afterSignIn = useCallback(async () => {
@@ -529,12 +545,12 @@ export function App() {
         applyProfile(profile);
         await loadEntries();
         if (vaultStore.key !== key) return;
-        setScreen({ name: 'vault' });
+        setScreen(vaultScreen());
       } catch {
         if (vaultStore.key === key) lockTab(false);
       }
     },
-    [setScreen, applyProfile, loadEntries, lockTab],
+    [setScreen, applyProfile, loadEntries, lockTab, vaultScreen],
   );
 
   /**
