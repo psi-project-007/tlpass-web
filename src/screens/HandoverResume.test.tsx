@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -51,11 +52,15 @@ vi.mock('../lib/api', () => {
 const tabs = vi.hoisted(() => ({
   handlers: null as null | { onLock: () => void; onUnlock: (key: CryptoKey) => void },
   requestKey: vi.fn(async () => ({ kind: 'shared' })),
+  required: true,
 }));
 vi.mock('../vault/tabs', () => ({
   announceUnlock: vi.fn(),
-  reloadAfterHandover: vi.fn(),
-  takeHandoverReload: () => true,
+  requirePassword: () => true,
+  passwordRequired: () => tabs.required,
+  passwordGiven: () => {
+    tabs.required = false;
+  },
   requestKey: tabs.requestKey,
   listenToTabs: (h: { onLock: () => void; onUnlock: (key: CryptoKey) => void }) => {
     tabs.handlers = h;
@@ -113,7 +118,7 @@ afterEach(cleanup);
 
 
 
-it('the reload after a handover asks for the master password, not for a shared key', async () => {
+it('after a handover, reloads and other tabs\' keys leave it locked until the master password is typed here', async () => {
   m.resume.mockResolvedValue(EMAIL);
   m.userId.mockResolvedValue('user-1');
   window.history.replaceState(null, '', '/vault');
@@ -124,6 +129,15 @@ it('the reload after a handover asks for the master password, not for a shared k
   );
   expect(await screen.findByRole('heading', { name: 'Vault locked' })).toBeInTheDocument();
   expect(tabs.requestKey).not.toHaveBeenCalled();
+  // Another tab answers a third tab's key request: the broadcast key is not taken here.
+  await act(async () => tabs.handlers!.onUnlock({ kind: 'shared' } as unknown as CryptoKey));
+  expect(screen.getByRole('heading', { name: 'Vault locked' })).toBeInTheDocument();
   expect(vaultStore.key).toBeNull();
   expect(m.listItems).not.toHaveBeenCalled();
+  // The master password typed here opens it, and ends the requirement.
+  const user = userEvent.setup();
+  await user.type(document.querySelector('input[name=master]')!, PASSWORD);
+  await user.click(screen.getByRole('button', { name: 'Unlock' }));
+  expect(await screen.findByText('Bank')).toBeInTheDocument();
+  expect(tabs.required).toBe(false);
 });

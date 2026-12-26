@@ -103,30 +103,39 @@ export function requestKey(userId: string, ms = KEY_REQUEST_MS): Promise<CryptoK
   });
 }
 
-const HANDOVER_RELOAD = 'tlpass-handover-reload';
+/** window.name while this tab needs the master password (see requirePassword). */
+export const PASSWORD_REQUIRED_NAME = 'tlpass:password-required';
 
 /**
- * Reloads a tab that stepped aside while another tab replaced the shared sign-in (TLP-007). The
- * reload is marked in this tab's sessionStorage, so it shows the unlock screen instead of taking
- * the key from a tab that is still unlocked: without the mark, whether it asked again depended on
- * how fast the reload was (a slower resume found the changing tab unlocked again).
+ * After another tab replaced the shared sign-in for a master password change (TLP-007), this
+ * tab must be opened with the master password typed here, not with a key another tab shares.
+ * The requirement is kept in the tab's window.name until a password opens the vault: it is the
+ * tab's own, survives any number of reloads, and is not browser storage (TLP-016 clears
+ * sessionStorage at every start). It holds no secret, only this fixed marker.
  */
-export function reloadAfterHandover() {
+export function requirePassword(): boolean {
   try {
-    sessionStorage.setItem(HANDOVER_RELOAD, '1');
-  } catch {
-    // Without sessionStorage the reload may take a shared key, as before.
-  }
-  window.location.reload();
-}
-
-/** True once after reloadAfterHandover: the mark is removed as it is read. */
-export function takeHandoverReload(): boolean {
-  try {
-    const marked = sessionStorage.getItem(HANDOVER_RELOAD) === '1';
-    sessionStorage.removeItem(HANDOVER_RELOAD);
-    return marked;
+    window.name = PASSWORD_REQUIRED_NAME;
+    return window.name === PASSWORD_REQUIRED_NAME;
   } catch {
     return false;
+  }
+}
+
+/** Whether this tab must be opened with the master password. Fails closed on an error. */
+export function passwordRequired(): boolean {
+  try {
+    return window.name === PASSWORD_REQUIRED_NAME;
+  } catch {
+    return true;
+  }
+}
+
+/** A master password opened the vault in this tab: shared keys open it again (TLP-019). */
+export function passwordGiven() {
+  try {
+    if (window.name === PASSWORD_REQUIRED_NAME) window.name = '';
+  } catch {
+    // Nothing kept that could be removed.
   }
 }

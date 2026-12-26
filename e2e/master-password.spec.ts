@@ -188,10 +188,28 @@ test('another tab on the account steps aside during the change, and a lost answe
   await expect(second.locator('input[name=master]')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('input[name=master]')).toHaveCount(0);
   // It stays locked: the unlocked tab's key does not open it (on the deployed portal the
-  // resume is slow enough for this tab to answer a key request; offline it is not).
+  // resume is slow enough for this tab to answer a key request; offline it is not), not after
+  // more reloads, and not when the unlocked tab answers a third tab's key request.
+  for (let i = 0; i < 2; i++) {
+    await second.reload();
+    await expect(second.locator('input[name=master]')).toBeVisible({ timeout: 30_000 });
+  }
+  const third = await context.newPage();
+  await third.goto('/vault');
+  await expect(third.locator('input[name=master]').or(third.getByRole('heading', { name: 'Your vault is empty' }))).toBeVisible({ timeout: 30_000 });
   await second.waitForTimeout(1_000);
   await expect(second.locator('input[name=master]')).toBeVisible();
   await expect(second.getByRole('heading', { name: 'Your vault is empty' })).toHaveCount(0);
+  // On the deployed portal the reload resumes the shared sign-in to the unlock screen, and the
+  // new master password typed there opens it. Offline the fake sign-in does not survive a
+  // reload, so the tab shows the login form instead.
+  if (process.env.TLPASS_E2E_URL) {
+    await second.locator('input[name=master]').fill(NEW_MASTER);
+    await second.getByRole('button', { name: 'Unlock' }).click();
+    await expect(second.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
+  } else {
+    await expect(second.getByRole('button', { name: 'Continue' })).toBeVisible();
+  }
 });
 
 test('the change screen can be locked: the shortcut locks, and after a started step-up Lock logs out to a fresh login', async ({ page }) => {

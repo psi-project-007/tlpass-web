@@ -105,26 +105,37 @@ describe('tabs', () => {
   });
 });
 
-// TLP-007: the reload that ends a handover asks for the master password once.
-describe('handover reload mark', () => {
-  it('is set by reloadAfterHandover and read once', async () => {
-    const { reloadAfterHandover, takeHandoverReload } = await import('./tabs');
-    const store = new Map<string, string>();
-    vi.stubGlobal('sessionStorage', {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => void store.set(k, v),
-      removeItem: (k: string) => void store.delete(k),
+// TLP-007: after a handover this tab needs the master password, across reloads, until a
+// password opens it; an error reading the marker fails closed.
+describe('password requirement after a handover', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('holds across any number of reads until a password is given', async () => {
+    const { requirePassword, passwordRequired, passwordGiven } = await import('./tabs');
+    vi.stubGlobal('window', { name: '' });
+    expect(passwordRequired()).toBe(false);
+    expect(requirePassword()).toBe(true);
+    for (let reload = 0; reload < 3; reload++) expect(passwordRequired()).toBe(true);
+    passwordGiven();
+    expect(passwordRequired()).toBe(false);
+  });
+
+  it('leaves a name it did not set, and fails closed when the name cannot be read', async () => {
+    const { passwordRequired, passwordGiven, requirePassword } = await import('./tabs');
+    const w = { name: 'some-target' };
+    vi.stubGlobal('window', w);
+    passwordGiven();
+    expect(w.name).toBe('some-target');
+    vi.stubGlobal('window', {
+      get name(): string {
+        throw new Error('blocked');
+      },
+      set name(_v: string) {
+        throw new Error('blocked');
+      },
     });
-    const reload = vi.fn();
-    vi.stubGlobal('window', { location: { reload } });
-    try {
-      expect(takeHandoverReload()).toBe(false);
-      reloadAfterHandover();
-      expect(reload).toHaveBeenCalledOnce();
-      expect(takeHandoverReload()).toBe(true);
-      expect(takeHandoverReload()).toBe(false);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    expect(passwordRequired()).toBe(true);
+    expect(requirePassword()).toBe(false);
+    expect(() => passwordGiven()).not.toThrow();
   });
 });
