@@ -1,6 +1,7 @@
 import type { KdfSettings } from '@psi-project-007/tlpass-crypto';
 import { config } from '../config';
 import { auth } from './auth';
+import { deviceId } from '../auth/device';
 
 export interface Profile {
   kdf: KdfSettings;
@@ -114,7 +115,7 @@ export interface Session {
 
 export const api = {
   /** Records this sign-in. Every other route refuses a token whose session is not recorded. */
-  startSession: () => request<Session>('POST', '/sessions'),
+  startSession: () => request<Session>('POST', '/sessions', { deviceId: deviceId() }),
   /** Logout: deletes this sign-in's session record, so its tokens are refused from now on. */
   endSession: (idToken: string) => request<void>('DELETE', '/sessions/current', undefined, idToken),
   /** The account's active sessions, this one first with current: true (TLP-009). */

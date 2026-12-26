@@ -87,6 +87,9 @@ test('logout leaves no keys, vault data or tokens, and Back shows the login page
   const storage = await browserStorage(page);
   // The offline build keeps its test accounts (never in a deployed build, DEC-030).
   delete storage.localStorage['tlpass-offline-accounts'];
+  // This browser's device id stays, so the next login is not a new device (TLP-010).
+  expect(storage.localStorage['tlpass-device-id']).toMatch(/^[0-9a-f-]{36}$/);
+  delete storage.localStorage['tlpass-device-id'];
   expect(storage.localStorage).toEqual({});
   expect(storage.sessionStorage).toEqual({});
   for (const [store, rows] of Object.entries(storage.indexedDb)) expect(rows, store).toEqual([]);
