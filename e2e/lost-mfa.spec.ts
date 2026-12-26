@@ -90,6 +90,15 @@ async function waitUntil(page: Page, time: number) {
 
 const resetDone = async (page: Page, email: string) => (await inboxNotices(page, email)).some((n) => n.includes(RESET_DONE));
 
+/** Changes auto-lock in Settings and goes back to the vault, with no reload. */
+async function saveAutoLock(page: Page, minutes: string) {
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('combobox', { name: /Lock after inactivity/ }).selectOption(minutes);
+  await expect(page.getByRole('status')).toContainText('Saved.', { timeout: 30_000 });
+  await page.getByRole('button', { name: 'Back to vault' }).click();
+  await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible();
+}
+
 /** Logs in with a code from key and expects the given result. */
 async function tryLogin(page: Page, email: string, key: string, at: number) {
   await page.goto('/login');
@@ -202,12 +211,18 @@ test('without the key: a cancelled reset never completes, the banner cancels too
     new Date(dueBanner).toISOString(),
   );
   await expect(banner).toContainText(`will be reset on ${when}`, await nextPoll());
+  // A settings change right after (before the next poll) keeps the banner.
+  await saveAutoLock(other, '30');
+  await expect(banner).toContainText(`will be reset on ${when}`);
   await expect.poll(async () => (await inboxNotices(page, email)).filter((n) => n.startsWith(requested)).length, { timeout: 30_000 }).toBe(2);
   const secondLink = (await inboxNotices(page, email)).filter((n) => n.startsWith(requested)).pop()!.split(' ').pop()!;
   await page.goto(secondLink.replace(/^https?:\/\/[^/]+/, ''));
   await page.getByRole('button', { name: 'Cancel the reset' }).click();
   await expect(page.getByRole('heading', { name: 'Reset cancelled' })).toBeVisible({ timeout: 30_000 });
   await expect(banner).toBeHidden(await nextPoll());
+  // ...and a settings change right after does not bring it back.
+  await saveAutoLock(other, '15');
+  await expect(banner).toBeHidden();
   await openLostMfa(page);
   await requestTimedReset(page, email);
   // Coming back to the tab polls at once.

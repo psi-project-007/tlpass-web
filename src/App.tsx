@@ -214,6 +214,20 @@ export function App() {
     resetChanges.current++;
     setPendingReset(p.pendingReset ?? null);
   }, []);
+  /**
+   * Shows a reset learned apart from a whole profile (a sync poll, this tab's cancel). The cached
+   * profile gets it too: a later apply of that cache with one field changed (a settings save)
+   * must not bring back the earlier reset state.
+   */
+  const showReset = useCallback((r: PendingReset | null) => {
+    const p = vaultStore.profile;
+    if (p) {
+      const { pendingReset: _old, ...rest } = p;
+      vaultStore.setProfile(r ? { ...rest, pendingReset: r } : rest);
+    }
+    resetChanges.current++;
+    setPendingReset(r);
+  }, []);
 
   /** TLP-002: checks a code for the given email. A wrong (400), expired (410) and locked
    *  (429) code each get their own message (TPASS-129 AC2). */
@@ -474,8 +488,7 @@ export function App() {
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 404)) throw err;
     }
-    resetChanges.current++;
-    setPendingReset(null);
+    showReset(null);
     void api.getProfile().then(applyProfile, () => undefined);
   };
 
@@ -1083,13 +1096,12 @@ export function App() {
       const seen = resetChanges.current;
       const [profile] = await Promise.all([api.getProfile(), syncOnce(syncCursor, api.listChangedItems, apply, signal)]);
       if (signal?.aborted || vaultStore.key !== key || resetChanges.current !== seen) return;
-      resetChanges.current++;
-      setPendingReset(profile.pendingReset ?? null);
+      showReset(profile.pendingReset ?? null);
     } catch (err) {
       if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
       throw err;
     }
-  }, [loadEntries, logout]);
+  }, [loadEntries, logout, showReset]);
   // No polls on the master password form: its step-up ends this sign-in for a moment, and a
   // poll then would get 401 and log out (TLP-007).
   // The screens that replace the sign-in (a fresh sign-in may leave it signed out for a retry)
