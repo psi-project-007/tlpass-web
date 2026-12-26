@@ -80,7 +80,19 @@ test('recovery key: 12 numbered words, copy, printable page, 3-word check, warni
   await expect(page.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('recovery-words')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Save your recovery key' })).toHaveCount(0);
-  for (const body of sent.bodies) for (const w of words) expect(body.toLowerCase().split(/[^a-z]+/)).not.toContain(w);
+  // No two key words in a row, in any spacing, and no key word as a value of its own. A single
+  // word alone is no evidence: Cognito's own bodies hold fixed words ("MFA_SETUP" has "setup")
+  // and base64 runs of letters, which a random key word can equal.
+  for (const body of sent.bodies) {
+    const tokens = body.toLowerCase().split(/[^a-z]+/);
+    for (let i = 0; i + 1 < words.length; i++) {
+      const pair = tokens.some((t, j) => t === words[i] && tokens[j + 1] === words[i + 1]);
+      expect(pair, `words ${i + 1} and ${i + 2} in a request body`).toBe(false);
+    }
+    expect(body.toLowerCase().replace(/[^a-z]/g, '')).not.toContain(words.join(''));
+    const values = [...body.matchAll(/:\s*"([^"]*)"/g)].map((m) => m[1].toLowerCase().trim());
+    for (const w of words) expect(values, 'a key word as a value').not.toContain(w);
+  }
   const create = sent.bodies.find((b) => b.includes('recoveryVerifier'));
   expect(create, 'POST /profile body').toBeTruthy();
   const posted = JSON.parse(create!);
