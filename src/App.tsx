@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import { ApiError, api, setUnauthorizedHandler, type Profile, type StoredItem } from './lib/api';
+import { ApiError, api, setUnauthorizedHandler, type PendingReset, type Profile, type StoredItem } from './lib/api';
 import { AuthError, auth, type SignInStep } from './lib/auth';
 import {
   announceHandover,
@@ -15,6 +15,7 @@ import {
 import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys, newRecoveryKey, recoveryVerifier } from './lib/keys';
+import { LostMfa, ResetBanner, ResetCancel, resetTime } from './screens/LostMfa';
 import { decryptAll } from './vault/load';
 import { withinHistoryRule } from './vault/entry';
 import { ConflictError, editBase, saveEdit, savePrunedHistory, touchDebouncer, touchLastUsed } from './vault/save';
@@ -66,6 +67,8 @@ type Screen =
   | { name: 'settings' }
   | { name: 'sessions' }
   | { name: 'masterPassword' }
+  | { name: 'lostMfa' }
+  | { name: 'resetCancel' }
   | { name: 'import' };
 
 /**
@@ -82,6 +85,10 @@ export const MAX_WRONG_UNLOCKS = 5;
 /** Shown on /login after that logout (the page loads /login?reason=wrong-unlock). */
 export const WRONG_UNLOCK_LOGOUT = 'Too many wrong master passwords. For your safety you were logged out. Log in again.';
 /** Shown on /login when the sign-in for a master password change could not finish (TLP-007). */
+/** TLP-008: the same answer for a wrong email, password or recovery key. */
+export const RESET_REFUSED = 'Email, master password or recovery key is not right.';
+/** TLP-008: after 5 wrong recovery keys in a row. */
+export const RECOVERY_BLOCKED = 'Too many wrong recovery keys. For your safety this is blocked for an hour; we emailed you about it.';
 export const REAUTH_LOGOUT = 'Log in again to change your master password.';
 /** Shown on /login when the answer to a master password change was lost (TLP-007). */
 export const CHANGE_UNKNOWN_LOGOUT =
@@ -133,6 +140,8 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   settings: '/settings',
   sessions: '/settings/sessions',
   masterPassword: '/settings/master-password',
+  lostMfa: '/lost-mfa',
+  resetCancel: '/reset/cancel',
   import: '/import',
 };
 
@@ -141,7 +150,12 @@ const PUBLIC: Partial<Record<string, Screen>> = {
   '/': { name: 'welcome' },
   '/signup': { name: 'signup' },
   '/login': { name: 'login' },
+  '/lost-mfa': { name: 'lostMfa' },
+  '/reset/cancel': { name: 'resetCancel' },
 };
+
+/** Pages that work without a sign-in, so a new page does not try to resume one first. */
+const NO_RESUME = new Set(['/login', '/signup', '/lost-mfa', '/reset/cancel']);
 
 /**
  * TLP-016: a new page (reopened browser, reload, typed address) holds no keys, only the refresh
@@ -155,7 +169,7 @@ export function App() {
   const location = useLocation();
   const [{ startPath, resumable }] = useState(() => ({
     startPath: location.pathname,
-    resumable: location.pathname !== '/login' && location.pathname !== '/signup',
+    resumable: !NO_RESUME.has(location.pathname),
   }));
   const [screen, setScreenState] = useState<Screen>(() =>
     // Without a session, any URL that needs one asks to log in.
@@ -174,6 +188,8 @@ export function App() {
   const [email, setEmail] = useState('');
   /** From the profile: false shows the verify banner in the vault (TLP-002). */
   const [emailVerified, setEmailVerified] = useState<boolean | null>(null);
+  /** TLP-008: a reset waiting to complete, shown above the vault with a cancel. */
+  const [pendingReset, setPendingReset] = useState<PendingReset | null>(null);
   // The Vault Key, decrypted entries and profile live in the in-memory vault store (TLP-013).
   // Locking drops the Vault Key and entries. The wrapping key is held only during sign-in.
   const { entries } = useSyncExternalStore(vaultStore.subscribe, vaultStore.getSnapshot);
@@ -186,10 +202,31 @@ export function App() {
   const userId = useRef('');
   // The account settings from the last GET /profile, kept in state so a change applies at once.
   const [settings, setSettings] = useState<Profile['settings'] | null>(null);
+  /**
+   * Counts every change of the shown reset made here (a profile applied, a cancel), so a sync
+   * poll's profile read that started before one does not bring back an older state.
+   */
+  const resetChanges = useRef(0);
   const applyProfile = useCallback((p: Profile) => {
     vaultStore.setProfile(p);
     setSettings(p.settings);
     setEmailVerified(Boolean(p.emailVerifiedAt));
+    resetChanges.current++;
+    setPendingReset(p.pendingReset ?? null);
+  }, []);
+  /**
+   * Shows a reset learned apart from a whole profile (a sync poll, this tab's cancel). The cached
+   * profile gets it too: a later apply of that cache with one field changed (a settings save)
+   * must not bring back the earlier reset state.
+   */
+  const showReset = useCallback((r: PendingReset | null) => {
+    const p = vaultStore.profile;
+    if (p) {
+      const { pendingReset: _old, ...rest } = p;
+      vaultStore.setProfile(r ? { ...rest, pendingReset: r } : rest);
+    }
+    resetChanges.current++;
+    setPendingReset(r);
   }, []);
 
   /** TLP-002: checks a code for the given email. A wrong (400), expired (410) and locked
@@ -392,6 +429,67 @@ export function App() {
     loginAuthHash.current = keys.authHash;
     setEmail(mail);
     toStep(step, 'login');
+  };
+
+  /**
+   * Lost MFA device (TLP-008). The Auth Hash is derived as at login; the recovery key's
+   * verifier is derived here from the words, and only the two are sent. With the key the TOTP
+   * device is off at once, and the usual login goes on to set up a new authenticator. Without
+   * it a reset is requested: resolves to its completion time. Any wrong detail gets the same
+   * message.
+   */
+  const lostMfa = async (mail: string, password: string, words: string[] | null): Promise<string | null> => {
+    let authHash: string;
+    let verifier: string | undefined;
+    try {
+      const { kdf } = await api.prelogin(mail);
+      authHash = (await deriveKeys(password, mail, kdf)).authHash;
+      if (words) verifier = await recoveryVerifier(words);
+    } catch {
+      throw new Error(RESET_REFUSED);
+    }
+    let res;
+    try {
+      res = await api.resetMfa({ email: mail, authHash, verifier });
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'reset_pending') {
+        const at = (err.body as { completesAt?: string } | undefined)?.completesAt;
+        throw new Error(at ? `A reset is already waiting. It completes on ${resetTime(at)}.` : 'A reset is already waiting.');
+      }
+      if (err instanceof ApiError && err.status === 429) throw new Error(RECOVERY_BLOCKED);
+      if (err instanceof ApiError && err.status === 403) throw new Error(RESET_REFUSED);
+      throw new Error('Something went wrong. Try again.');
+    }
+    if (res.reset === 'pending') return res.completesAt;
+    try {
+      await login(mail, password);
+    } catch {
+      // Two-step login is off; a plain login sets up the new authenticator.
+      setScreen({ name: 'login', error: 'Two-step login was reset. Log in to set up your new authenticator.' });
+    }
+    return null;
+  };
+
+  /** TLP-008: the emailed link; false when nothing waits for it. */
+  const cancelByLink = async (link: string) => {
+    try {
+      await api.cancelResetByLink(link);
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return false;
+      throw err;
+    }
+  };
+
+  /** TLP-008: the banner's cancel, from a signed-in device. */
+  const cancelPendingReset = async () => {
+    try {
+      await api.cancelPendingReset();
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 404)) throw err;
+    }
+    showReset(null);
+    void api.getProfile().then(applyProfile, () => undefined);
   };
 
   /**
@@ -970,7 +1068,9 @@ export function App() {
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
    * again, fetch the entries changed after the sync cursor and merge them in. Unlock already does
    * a full load, and so does Refresh; they set the cursor. An empty vault polls from the epoch,
-   * the same way. A 401 ends the sign-in.
+   * the same way. A 401 ends the sign-in. Each poll also reads the profile, so an open vault shows
+   * an MFA reset requested on another device, and drops one cancelled elsewhere, within a poll
+   * (TLP-008 AC3).
    */
   const syncNow = useCallback(async (signal?: AbortSignal) => {
     const key = vaultStore.key;
@@ -993,12 +1093,15 @@ export function App() {
       if (!syncCursor.current) await loadEntries();
       // Lock or a hidden tab aborts signal: no further page is asked for, and a poll abandoned
       // on its way (even on its last page) applies nothing and leaves the cursor.
-      await syncOnce(syncCursor, api.listChangedItems, apply, signal);
+      const seen = resetChanges.current;
+      const [profile] = await Promise.all([api.getProfile(), syncOnce(syncCursor, api.listChangedItems, apply, signal)]);
+      if (signal?.aborted || vaultStore.key !== key || resetChanges.current !== seen) return;
+      showReset(profile.pendingReset ?? null);
     } catch (err) {
       if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
       throw err;
     }
-  }, [loadEntries, logout]);
+  }, [loadEntries, logout, showReset]);
   // No polls on the master password form: its step-up ends this sign-in for a moment, and a
   // poll then would get 401 and log out (TLP-007).
   // The screens that replace the sign-in (a fresh sign-in may leave it signed out for a retry)
@@ -1246,7 +1349,18 @@ export function App() {
     case 'signup':
       return <SignupForm onSubmit={signup} onLogin={() => setScreen({ name: 'login' })} />;
     case 'login':
-      return <LoginForm onSubmit={login} initialError={screen.error} onSignup={() => setScreen({ name: 'signup' })} />;
+      return (
+        <LoginForm
+          onSubmit={login}
+          initialError={screen.error}
+          onSignup={() => setScreen({ name: 'signup' })}
+          onLostMfa={() => setScreen({ name: 'lostMfa' })}
+        />
+      );
+    case 'lostMfa':
+      return <LostMfa onSubmit={lostMfa} onBack={() => setScreen({ name: 'login' })} />;
+    case 'resetCancel':
+      return <ResetCancel cancel={cancelByLink} onLogin={() => setScreen({ name: 'login' })} />;
     case 'mfaSetup':
       return <MfaSetup email={email} secret={screen.secret} onSubmit={screen.submit} />;
     case 'mfa':
@@ -1321,6 +1435,7 @@ export function App() {
               onVerified={markVerified}
             />
           )}
+          {pendingReset && <ResetBanner completesAt={pendingReset.completesAt} onCancel={cancelPendingReset} />}
           <Vault email={email} entries={entries} actions={actions} />
           {idleWarning}
         </>

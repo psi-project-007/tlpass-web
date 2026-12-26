@@ -35,8 +35,8 @@ export async function createVault(wrappingKey: CryptoKey) {
   };
 }
 
-/** The verifier of recovery words, which names them when the user confirms them (TLP-040). */
-export async function recoveryVerifier(words: string[]) {
+/** The recovery key's verifier (TLP-008): the only part of the 12 words that leaves the browser. */
+export async function recoveryVerifier(words: string[]): Promise<string> {
   return (await deriveRecoveryKeys(words.join(' '))).verifier;
 }
 
