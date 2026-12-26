@@ -16,6 +16,7 @@ import { clearStoredTokens } from './auth/tokenStorage';
 import { decryptItem, toRecord, type EntryData } from './lib/entries';
 import { createVault, deriveKeys, newRecoveryKey, recoveryVerifier } from './lib/keys';
 import { LostMfa, ResetBanner, ResetCancel, resetTime } from './screens/LostMfa';
+import { DeleteAccount, Goodbye } from './screens/DeleteAccount';
 import { decryptAll } from './vault/load';
 import { withinHistoryRule } from './vault/entry';
 import { ConflictError, editBase, saveEdit, savePrunedHistory, touchDebouncer, touchLastUsed } from './vault/save';
@@ -67,6 +68,8 @@ type Screen =
   | { name: 'settings' }
   | { name: 'sessions' }
   | { name: 'masterPassword' }
+  | { name: 'deleteAccount' }
+  | { name: 'goodbye' }
   | { name: 'lostMfa' }
   | { name: 'resetCancel' }
   | { name: 'import' };
@@ -140,6 +143,8 @@ const PATHS: Record<Exclude<Screen['name'], 'busy'>, string> = {
   settings: '/settings',
   sessions: '/settings/sessions',
   masterPassword: '/settings/master-password',
+  deleteAccount: '/settings/delete-account',
+  goodbye: '/goodbye',
   lostMfa: '/lost-mfa',
   resetCancel: '/reset/cancel',
   import: '/import',
@@ -152,6 +157,7 @@ const PUBLIC: Partial<Record<string, Screen>> = {
   '/login': { name: 'login' },
   '/lost-mfa': { name: 'lostMfa' },
   '/reset/cancel': { name: 'resetCancel' },
+  '/goodbye': { name: 'goodbye' },
 };
 
 /**
@@ -164,7 +170,7 @@ const DEEP_LINKS: Partial<Record<string, Screen>> = {
 };
 
 /** Pages that work without a sign-in, so a new page does not try to resume one first. */
-const NO_RESUME = new Set(['/login', '/signup', '/lost-mfa', '/reset/cancel']);
+const NO_RESUME = new Set(['/login', '/signup', '/lost-mfa', '/reset/cancel', '/goodbye']);
 
 /**
  * TLP-016: a new page (reopened browser, reload, typed address) holds no keys, only the refresh
@@ -1077,6 +1083,7 @@ export function App() {
     screen.name === 'settings' ||
     screen.name === 'sessions' ||
     screen.name === 'masterPassword' ||
+    screen.name === 'deleteAccount' ||
     screen.name === 'recoveryReauth' ||
     screen.name === 'import';
 
@@ -1120,9 +1127,8 @@ export function App() {
   }, [loadEntries, logout, showReset]);
   // No polls on the master password form: its step-up ends this sign-in for a moment, and a
   // poll then would get 401 and log out (TLP-007).
-  // The screens that replace the sign-in (a fresh sign-in may leave it signed out for a retry)
-  // do not poll; they still auto-lock.
-  const polling = unlocked && screen.name !== 'masterPassword' && screen.name !== 'recoveryReauth';
+  const polling =
+    unlocked && screen.name !== 'masterPassword' && screen.name !== 'deleteAccount' && screen.name !== 'recoveryReauth';
   useEffect(() => (polling ? startPolling(syncNow) : undefined), [polling, syncNow]);
   /**
    * A fresh sign-in with MFA for the master password change (TLP-007) and a new recovery key
@@ -1132,7 +1138,9 @@ export function App() {
    */
   const stepUp = useRef<{ authHash: string; step: SignInStep | null } | null>(null);
   useEffect(() => {
-    if (screen.name !== 'masterPassword' && screen.name !== 'recoveryReauth') stepUp.current = null;
+    if (screen.name !== 'masterPassword' && screen.name !== 'deleteAccount' && screen.name !== 'recoveryReauth') {
+      stepUp.current = null;
+    }
   }, [screen.name]);
   /**
    * A step-up already started has ended the sign-in the vault was opened with, so leaving the
@@ -1300,6 +1308,43 @@ export function App() {
     const { incomplete = [], ...stored } = changed;
     applyProfile(stored);
     return incomplete;
+  };
+
+  /**
+   * Delete my account (TLP-011). The master password is checked against the vault here, so a
+   * typo changes nothing; then the fresh sign-in with the code that DELETE /account needs.
+   */
+  const verifyForDelete = async (password: string, code: string): Promise<boolean> => {
+    const profile = vaultStore.profile;
+    if (!profile) throw new Error('Something went wrong. Try again.');
+    const keys = await deriveKeys(password, email, profile.kdf);
+    try {
+      await openMasterSlot({ master: profile.slots.master }, keys.wrappingKey);
+    } catch {
+      throw new Error('Your master password is not right.');
+    }
+    const ok = await freshSignIn(keys.authHash, code);
+    // Nothing else waits on the new sign-in: the other tabs reload on it now.
+    if (ok) announceHandover('handover-done');
+    return ok;
+  };
+
+  /**
+   * After the last confirmation: DELETE /account, then the logout cleanup without the API
+   * call (the account and its sessions are gone): keys and entries dropped, tokens cleared,
+   * the other tabs told, and /goodbye loaded in place of this page.
+   */
+  const deleteAccount = async () => {
+    await api.deleteAccount();
+    loggingOut.current = true;
+    vaultStore.clear();
+    setSettings(null);
+    wrappingKey.current = null;
+    await auth.signOut().catch(() => undefined);
+    await clearStoredTokens().catch(() => undefined);
+    await auth.accountDeleted(email).catch(() => undefined);
+    announceLogout();
+    window.location.replace('/goodbye');
   };
 
   /**
@@ -1482,6 +1527,7 @@ export function App() {
             onBack={() => setScreen({ name: 'vault' })}
             onSessions={() => setScreen({ name: 'sessions' })}
             onChangeMasterPassword={() => setScreen({ name: 'masterPassword' })}
+            onDeleteAccount={() => setScreen({ name: 'deleteAccount' })}
             onLock={lock}
             onLogout={() => void logout()}
           />
@@ -1502,6 +1548,21 @@ export function App() {
         </VaultLayout>
       );
     }
+    case 'deleteAccount':
+      // As on the master password form: Lock, its shortcut and auto-lock work here, and leaving
+      // after a step-up started logs out to a fresh login (halfSteppedUp).
+      return (
+        <VaultLayout email={email} onLock={lockOrReauth} onLogout={() => void logout()}>
+          <DeleteAccount
+            onVerify={verifyForDelete}
+            onDelete={deleteAccount}
+            onCancel={() => halfSteppedUp() || setScreen({ name: 'vault' })}
+          />
+          {idleWarning}
+        </VaultLayout>
+      );
+    case 'goodbye':
+      return <Goodbye onSignup={() => setScreen({ name: 'signup' })} />;
     case 'sessions':
       return (
         <>
