@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { freshEmail, inboxNotices, logIn, signUpToVault, stubBreachCheck } from './helpers';
+import { freshEmail, inboxNotices, logIn, master, signUpToVault, stubBreachCheck, totpCode } from './helpers';
 import { captureApiSession } from './seed';
 
 // TPASS-157 (TLP-010): a login from a browser the account has not used before sends one email
@@ -8,6 +8,24 @@ import { captureApiSession } from './seed';
 // Fake data only; runs offline and on dev (TLPASS_E2E_URL).
 
 const offline = !process.env.TLPASS_E2E_URL;
+/** Where the portal under test is served. */
+const BASE = new URL(process.env.TLPASS_E2E_URL ?? 'http://localhost:5173').origin;
+/**
+ * The portal origin the API writes into its emails: the served portal, unless a local build is
+ * pointed at the dev API (whose emails name the deployed portal); then TLPASS_E2E_PORTAL_URL.
+ */
+const PORTAL = new URL(process.env.TLPASS_E2E_PORTAL_URL ?? BASE).origin;
+
+/** The alert's Sessions link; it must be exactly the portal's /settings/sessions. */
+function sessionsLink(alert: string): URL {
+  const raw = alert.match(/https?:\/\/\S+\/settings\/sessions\b\S*/)?.[0];
+  if (!raw) throw new Error('no Sessions link in the alert');
+  const url = new URL(raw);
+  if (url.origin !== PORTAL || url.pathname !== '/settings/sessions' || url.search || url.hash) {
+    throw new Error(`Sessions link ${url.href} is not ${PORTAL}/settings/sessions`);
+  }
+  return url;
+}
 const SUBJECT = 'New login to your TLPass account';
 const alerts = async (page: Page, email: string) => (await inboxNotices(page, email)).filter((n) => n.startsWith(SUBJECT));
 
@@ -77,12 +95,31 @@ test('a new browser sends one alert with its details and the Sessions link; know
   expect(alert).not.toContain('v1.');
 
   // Story AC3: the link opens the Sessions page, where that session can be ended.
-  const link = alert.match(/https?:\/\/\S+\/settings\/sessions\b/)?.[0];
-  expect(link, 'Sessions link').toBeTruthy();
-  expect(new URL(link!).pathname).toBe('/settings/sessions');
-  await page.getByRole('button', { name: 'Settings' }).click();
-  await page.getByRole('button', { name: 'See active sessions' }).click();
-  await expect(page).toHaveURL(new URL(link!).pathname);
+  // The check refuses another origin or scheme before anything is opened.
+  expect(() => sessionsLink(alert.split(PORTAL).join('https://wrong.example.test'))).toThrow();
+  expect(() => sessionsLink(alert.split(PORTAL).join(PORTAL.replace(/^https?/, (p) => (p === 'http' ? 'https' : 'http'))))).toThrow();
+  const link = sessionsLink(alert);
+  // Open the emailed URL itself (a local build pointed at the dev API opens the same path on
+  // the local portal, as the deployed origin is checked above).
+  await page.goto(PORTAL === BASE ? link.href : link.pathname);
+  // A newly opened page holds no keys (TLP-016): on dev it resumes the sign-in and asks to
+  // unlock; offline the fake sign-in does not resume, so it logs in on this page. Either way
+  // the Sessions page follows, not the vault.
+  const unlock = page.getByRole('button', { name: 'Unlock' });
+  const login = page.getByRole('button', { name: 'Continue' });
+  await expect(unlock.or(login)).toBeVisible({ timeout: 30_000 });
+  if (await unlock.isVisible()) {
+    await page.locator('input[name=master]').fill(master);
+    await unlock.click();
+  } else {
+    await page.getByLabel('Email').fill(email);
+    await page.locator('input[name=master]').fill(master);
+    await login.click();
+    await page.locator('input[name=code]').fill(totpCode(key, await at()));
+    await page.getByRole('button', { name: 'Log in' }).click();
+  }
+  await expect(page.getByTestId('session-row').first()).toBeVisible({ timeout: 30_000 });
+  await expect(page).toHaveURL(`${BASE}/settings/sessions`);
   const row = page.getByTestId('session-row').filter({ hasText: 'Windows · Firefox' });
   await row.getByRole('button', { name: 'End session' }).click();
   await expect(page.getByRole('status')).toContainText('Ended the session on Windows · Firefox');
