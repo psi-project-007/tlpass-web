@@ -17,7 +17,7 @@ async function signUp(page: import('@playwright/test').Page, email: string) {
   await expect(page.getByRole('heading', { name: 'Check your inbox' })).toBeVisible({ timeout: 30_000 });
 }
 
-test('a wrong code is refused, a new code replaces the old one, and the new one verifies', async ({ page }) => {
+test('a wrong code is refused, a new code replaces the old one, and the new one verifies', { tag: '@waits' }, async ({ page }) => {
   const email = freshEmail('verify');
   await signUp(page, email);
   const first = await inboxCode(page, email); // AC1: the code is sent at signup

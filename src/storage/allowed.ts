@@ -6,6 +6,8 @@
  *   (src/auth/tokenStorage.ts).
  * - localStorage: the device id and UI preferences, under the keys below.
  * - Nothing in sessionStorage, Cache Storage or a service worker.
+ * - window.name holds at most the fixed marker `tlpass:password-required` (TLP-007: this tab
+ *   needs the master password after another tab changed it); never a secret.
  */
 export const ALLOWED_LOCAL_STORAGE: readonly string[] = ['tlpass-device-id', 'tlpass-ui-preferences'];
 export const ALLOWED_INDEXED_DB: Readonly<Record<string, readonly string[]>> = { tlpass: ['auth'] };

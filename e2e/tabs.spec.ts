@@ -7,7 +7,7 @@ import { codeStepsSince, freshEmail, logIn, master, signUpToVault, stubBreachChe
 const lockedHeading = (page: Page) => page.getByRole('heading', { name: 'Vault locked' });
 const vaultHeading = (page: Page) => page.getByRole('heading', { name: 'Your vault is empty' });
 
-test('three tabs lock, unlock and log out together; another browser stays unlocked', async ({ browser }) => {
+test('three tabs lock, unlock and log out together; another browser stays unlocked', { tag: '@waits' }, async ({ browser }) => {
   test.setTimeout(180_000);
   const context = await browser.newContext();
   const first = await context.newPage();
