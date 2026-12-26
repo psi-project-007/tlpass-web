@@ -8,8 +8,12 @@ import { captureApiSession } from './seed';
 // an email says so. Fake data only; runs offline and on dev (TLPASS_E2E_URL).
 
 const offline = !process.env.TLPASS_E2E_URL;
-/** Past the reset wait, with room for the timer to run. */
-const PAST_WAIT_MS = offline ? 25_000 : 135_000;
+/**
+ * How late a reset timer may run past its completesAt. EventBridge Scheduler fires one-time
+ * schedules late: 15 to 38 s on dev (4 parallel resets, 2026-12-26). cmd/local is on time.
+ */
+const TIMER_SLACK_MS = offline ? 5_000 : 60_000;
+const RESET_DONE = 'two-step login was reset';
 const LOGIN_FAILED = 'Email, password or code is incorrect.';
 const REFUSED = 'Email, master password or recovery key is not right.';
 /** A valid 12-word key that is not this account's (a published BIP-39 test vector). */
@@ -69,6 +73,21 @@ async function fillLostMfa(page: Page, email: string, words: string[] | null, pa
   }
   await page.getByRole('button', { name: words ? 'Reset two-step login' : 'Request a reset' }).click();
 }
+
+/** Requests a reset without the key and returns when it is due (the API's completesAt). */
+async function requestTimedReset(page: Page, email: string) {
+  const answer = page.waitForResponse((r) => r.url().endsWith('/mfa/reset') && r.request().method() === 'POST');
+  await fillLostMfa(page, email, null);
+  const { completesAt } = await (await answer).json();
+  await expect(page.getByRole('heading', { name: 'Reset requested' })).toBeVisible({ timeout: 30_000 });
+  return Date.parse(completesAt);
+}
+
+async function waitUntil(page: Page, time: number) {
+  if (time > Date.now()) await page.waitForTimeout(time - Date.now());
+}
+
+const resetDone = async (page: Page, email: string) => (await inboxNotices(page, email)).some((n) => n.includes(RESET_DONE));
 
 /** Logs in with a code from key and expects the given result. */
 async function tryLogin(page: Page, email: string, key: string, at: number) {
@@ -141,8 +160,7 @@ test('without the key: a cancelled reset never completes, the banner cancels too
 
   // Story AC2: the request waits, and AC3: the email has a one-click cancel.
   await openLostMfa(page);
-  await fillLostMfa(page, email, null);
-  await expect(page.getByRole('heading', { name: 'Reset requested' })).toBeVisible({ timeout: 30_000 });
+  const due = await requestTimedReset(page, email);
   const requested = 'A reset of your TLPass two-step login was requested';
   await expect.poll(() => inboxNotices(page, email), { timeout: 30_000 }).toContainEqual(expect.stringContaining(requested));
   const link = (await inboxNotices(page, email)).find((n) => n.startsWith(requested))!.split(' ').pop()!;
@@ -156,8 +174,10 @@ test('without the key: a cancelled reset never completes, the banner cancels too
   await page.getByRole('button', { name: 'Cancel the reset' }).click();
   await expect(page.getByRole('heading', { name: 'Link not valid' })).toBeVisible({ timeout: 30_000 });
 
-  // TPASS-152 AC2: past the wait, the cancelled reset has not completed: the old code works.
-  await page.waitForTimeout(PAST_WAIT_MS);
+  // TPASS-152 AC2: past the wait and the timer's slack, the cancelled reset has not completed:
+  // no reset email, and the old code works.
+  await waitUntil(page, due + TIMER_SLACK_MS);
+  expect(await resetDone(page, email)).toBe(false);
   expect(await tryLogin(page, email, key, await at())).toBe('vault');
 
   // Story AC3: a signed-in device shows the banner with the time, and cancels from it.
@@ -175,9 +195,12 @@ test('without the key: a cancelled reset never completes, the banner cancels too
 
   // Story AC2: a reset left alone completes after the wait; the old code no longer logs in.
   await openLostMfa(page);
-  await fillLostMfa(page, email, null);
-  await expect(page.getByRole('heading', { name: 'Reset requested' })).toBeVisible({ timeout: 30_000 });
-  await page.waitForTimeout(PAST_WAIT_MS);
+  const dueLast = await requestTimedReset(page, email);
+  // Not before the wait (5 s for the clocks)...
+  await waitUntil(page, dueLast - 5_000);
+  expect(await resetDone(page, email)).toBe(false);
+  // ...but after it: the 'MFA was reset' email (story AC5) is sent just before the device is
+  // deleted, then the old code no longer logs in.
+  await expect.poll(() => resetDone(page, email), { timeout: dueLast + TIMER_SLACK_MS - Date.now(), intervals: [3_000] }).toBe(true);
   expect(await tryLogin(page, email, key, await at())).toBe('setup');
-  await expect.poll(() => inboxNotices(page, email), { timeout: 30_000 }).toContainEqual(expect.stringContaining('two-step login was reset'));
 });
