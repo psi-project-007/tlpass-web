@@ -51,3 +51,20 @@ export async function newRecoveryKey(masterSlot: string, wrappingKey: CryptoKey)
   const recoverySlot = await rewrapVaultKey(masterSlot, wrappingKey, recovery.slotKey);
   return { words, body: { recoverySlot, verifier: recovery.verifier } };
 }
+
+/**
+ * The recovery key's two halves (TLP-038): the verifier, the only part that leaves the browser,
+ * and the key that opens the recovery slot.
+ */
+export async function recoveryKeys(words: string[]) {
+  const { verifier, slotKey } = await deriveRecoveryKeys(words.join(' '));
+  return { verifier, slotKey };
+}
+
+/**
+ * The Vault Key from the recovery slot, wrapped again under a new master password's wrapping
+ * key (TLP-038). Entries are not touched.
+ */
+export function recoveredMasterSlot(recoverySlot: string, slotKey: CryptoKey, newWrappingKey: CryptoKey) {
+  return rewrapVaultKey(recoverySlot, slotKey, newWrappingKey);
+}
