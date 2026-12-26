@@ -1,6 +1,7 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
 import { freshEmail, inboxNotices, logIn, master, readTotpKey, signUpToVault, stubBreachCheck, totpCode } from './helpers';
 import { captureApiSession } from './seed';
+import { SYNC_INTERVAL_MS } from '../src/vault/sync';
 
 // TPASS-152 (TLP-008): a lost authenticator. With the recovery key, two-step login is reset at
 // once; without it, a reset waits (dev RESET_WAIT=2m, offline 20 s) and can be cancelled from
@@ -151,7 +152,8 @@ test('with the recovery key: wrong details change nothing, the right key resets 
 });
 
 test('without the key: a cancelled reset never completes, the banner cancels too, and a reset left alone completes', { tag: '@waits' }, async ({ page, browser }) => {
-  test.setTimeout(offline ? 240_000 : 600_000);
+  // Two sync polls (up to a minute each) for the banner on an open vault come on top of the waits.
+  test.setTimeout(offline ? 420_000 : 780_000);
   await stubBreachCheck(page);
   const { email, key } = await signUpWithWords(page, 'lost-wait');
   const at = codeTimes();
@@ -180,17 +182,40 @@ test('without the key: a cancelled reset never completes, the banner cancels too
   expect(await resetDone(page, email)).toBe(false);
   expect(await tryLogin(page, email, key, await at())).toBe('vault');
 
-  // Story AC3: a signed-in device shows the banner with the time, and cancels from it.
+  // Story AC3: a device that is already signed in and unlocked before the request shows the
+  // banner with the completion time at its next sync poll, with no reload, unlock or login; a
+  // cancel elsewhere clears it the same way, and the banner itself cancels.
+  const { context, other } = await otherBrowser(browser, page, email, key, await at());
+  const banner = other.getByRole('region', { name: 'Two-step login reset pending' });
+  // On dev the 60-second poll comes well inside the 2-minute wait. Offline the reset completes
+  // after 20 s, so there the tab is brought back into view, which polls at once.
+  const nextPoll = async () => {
+    if (offline) await other.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    return { timeout: offline ? 15_000 : SYNC_INTERVAL_MS + 15_000 };
+  };
   await page.getByRole('button', { name: 'Log out' }).click();
   await expect(page).toHaveURL(/\/login$/, { timeout: 30_000 });
   await openLostMfa(page);
-  await fillLostMfa(page, email, null);
-  await expect(page.getByRole('heading', { name: 'Reset requested' })).toBeVisible({ timeout: 30_000 });
-  const { context, other } = await otherBrowser(browser, page, email, key, await at());
-  const banner = other.getByRole('region', { name: 'Two-step login reset pending' });
-  await expect(banner).toContainText('will be reset on');
+  const dueBanner = await requestTimedReset(page, email);
+  const when = await other.evaluate(
+    (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }),
+    new Date(dueBanner).toISOString(),
+  );
+  await expect(banner).toContainText(`will be reset on ${when}`, await nextPoll());
+  await expect.poll(async () => (await inboxNotices(page, email)).filter((n) => n.startsWith(requested)).length, { timeout: 30_000 }).toBe(2);
+  const secondLink = (await inboxNotices(page, email)).filter((n) => n.startsWith(requested)).pop()!.split(' ').pop()!;
+  await page.goto(secondLink.replace(/^https?:\/\/[^/]+/, ''));
+  await page.getByRole('button', { name: 'Cancel the reset' }).click();
+  await expect(page.getByRole('heading', { name: 'Reset cancelled' })).toBeVisible({ timeout: 30_000 });
+  await expect(banner).toBeHidden(await nextPoll());
+  await openLostMfa(page);
+  await requestTimedReset(page, email);
+  // Coming back to the tab polls at once.
+  await other.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(banner).toContainText('will be reset on', { timeout: 30_000 });
   await banner.getByRole('button', { name: 'Cancel the reset' }).click();
   await expect(banner).toBeHidden({ timeout: 30_000 });
+  await expect(other.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible();
   await context.close();
 
   // Story AC2: a reset left alone completes after the wait; the old code no longer logs in.

@@ -202,10 +202,16 @@ export function App() {
   const userId = useRef('');
   // The account settings from the last GET /profile, kept in state so a change applies at once.
   const [settings, setSettings] = useState<Profile['settings'] | null>(null);
+  /**
+   * Counts every change of the shown reset made here (a profile applied, a cancel), so a sync
+   * poll's profile read that started before one does not bring back an older state.
+   */
+  const resetChanges = useRef(0);
   const applyProfile = useCallback((p: Profile) => {
     vaultStore.setProfile(p);
     setSettings(p.settings);
     setEmailVerified(Boolean(p.emailVerifiedAt));
+    resetChanges.current++;
     setPendingReset(p.pendingReset ?? null);
   }, []);
 
@@ -468,6 +474,7 @@ export function App() {
     } catch (err) {
       if (!(err instanceof ApiError && err.status === 404)) throw err;
     }
+    resetChanges.current++;
     setPendingReset(null);
     void api.getProfile().then(applyProfile, () => undefined);
   };
@@ -1048,7 +1055,9 @@ export function App() {
    * Sync (TLP-033): while unlocked and visible, every 60 seconds and when the tab becomes visible
    * again, fetch the entries changed after the sync cursor and merge them in. Unlock already does
    * a full load, and so does Refresh; they set the cursor. An empty vault polls from the epoch,
-   * the same way. A 401 ends the sign-in.
+   * the same way. A 401 ends the sign-in. Each poll also reads the profile, so an open vault shows
+   * an MFA reset requested on another device, and drops one cancelled elsewhere, within a poll
+   * (TLP-008 AC3).
    */
   const syncNow = useCallback(async (signal?: AbortSignal) => {
     const key = vaultStore.key;
@@ -1071,7 +1080,11 @@ export function App() {
       if (!syncCursor.current) await loadEntries();
       // Lock or a hidden tab aborts signal: no further page is asked for, and a poll abandoned
       // on its way (even on its last page) applies nothing and leaves the cursor.
-      await syncOnce(syncCursor, api.listChangedItems, apply, signal);
+      const seen = resetChanges.current;
+      const [profile] = await Promise.all([api.getProfile(), syncOnce(syncCursor, api.listChangedItems, apply, signal)]);
+      if (signal?.aborted || vaultStore.key !== key || resetChanges.current !== seen) return;
+      resetChanges.current++;
+      setPendingReset(profile.pendingReset ?? null);
     } catch (err) {
       if (err instanceof AuthError || (err instanceof ApiError && err.status === 401)) await logout();
       throw err;
