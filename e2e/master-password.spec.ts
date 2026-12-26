@@ -15,19 +15,24 @@ const wrongCode = (key: string) => String((Number(totpCode(key)) + 1) % 1_000_00
 
 /**
  * A time for a TOTP code in a 30-second step no earlier code used (Cognito refuses a code used
- * twice), within one step of now; waits for the next step when all three are used.
+ * twice): the current step while at least 8 seconds of it are left, or the next one. Never the
+ * previous step: by the time the code is sent (key derivation, SRP) it can be two steps old,
+ * outside Cognito's window. That was the DEV failure at "another browser logs in with the old
+ * password". Waits for a new step when both are used.
  */
 function codeTimes() {
   const used = new Set<number>([Math.floor(Date.now() / 30_000)]); // sign-up
   return async (): Promise<number> => {
     for (;;) {
-      const now = Math.floor(Date.now() / 30_000);
-      const free = [now, now + 1, now - 1].find((s) => !used.has(s));
+      const t = Date.now();
+      const now = Math.floor(t / 30_000);
+      const steps = 30_000 - (t % 30_000) >= 8_000 ? [now, now + 1] : [now + 1];
+      const free = steps.find((s) => !used.has(s));
       if (free !== undefined) {
         used.add(free);
         return free * 30_000 + 15_000;
       }
-      await new Promise((r) => setTimeout(r, (now + 1) * 30_000 - Date.now() + 500));
+      await new Promise((r) => setTimeout(r, (now + 1) * 30_000 - t + 500));
     }
   };
 }
@@ -187,6 +192,29 @@ test('another tab on the account steps aside during the change, and a lost answe
   await expect(page).toHaveURL(/\/settings\/sessions$/);
   await expect(second.locator('input[name=master]')).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('input[name=master]')).toHaveCount(0);
+  // It stays locked: the unlocked tab's key does not open it (on the deployed portal the
+  // resume is slow enough for this tab to answer a key request; offline it is not), not after
+  // more reloads, and not when the unlocked tab answers a third tab's key request.
+  for (let i = 0; i < 2; i++) {
+    await second.reload();
+    await expect(second.locator('input[name=master]')).toBeVisible({ timeout: 30_000 });
+  }
+  const third = await context.newPage();
+  await third.goto('/vault');
+  await expect(third.locator('input[name=master]').or(third.getByRole('heading', { name: 'Your vault is empty' }))).toBeVisible({ timeout: 30_000 });
+  await second.waitForTimeout(1_000);
+  await expect(second.locator('input[name=master]')).toBeVisible();
+  await expect(second.getByRole('heading', { name: 'Your vault is empty' })).toHaveCount(0);
+  // On the deployed portal the reload resumes the shared sign-in to the unlock screen, and the
+  // new master password typed there opens it. Offline the fake sign-in does not survive a
+  // reload, so the tab shows the login form instead.
+  if (process.env.TLPASS_E2E_URL) {
+    await second.locator('input[name=master]').fill(NEW_MASTER);
+    await second.getByRole('button', { name: 'Unlock' }).click();
+    await expect(second.getByRole('heading', { name: 'Your vault is empty' })).toBeVisible({ timeout: 30_000 });
+  } else {
+    await expect(second.getByRole('button', { name: 'Continue' })).toBeVisible();
+  }
 });
 
 test('the change screen can be locked: the shortcut locks, and after a started step-up Lock logs out to a fresh login', async ({ page }) => {
