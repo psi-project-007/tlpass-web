@@ -160,6 +160,7 @@ coverage/
 # Playwright
 test-results/
 playwright-report/
+e2e-results/
 
 # Fake CSV exports for the import tests (TLP-031).
 !e2e/fixtures/*.csv

@@ -34,6 +34,8 @@ npm run e2e           # the demo path and the signup tests in Chromium, starting
 
 The signup tests (`e2e/signup.spec.ts`) also run against the dev stack: start `npm run dev` with the dev values, then `TLPASS_E2E_URL=http://localhost:5173 npx playwright test signup.spec.ts`. They stub the breach check unless `TLPASS_E2E_LIVE_HIBP=1`.
 
+CI runs the browser tests in two lanes: tests tagged `@waits`, which mostly sleep through real timers, and the rest. Tag a new test `@waits` when it waits about 30 seconds or more of real time. The `test` check (`e2e` after a dev deploy) fails unless every test ran in one lane and passed; a skipped test fails it too.
+
 To run against the dev stack instead, put the three values above in `.env.development.local` as `VITE_API_URL`, `VITE_USER_POOL_ID` and `VITE_USER_POOL_CLIENT_ID`, then `npm run dev`.
 
 ## Licence

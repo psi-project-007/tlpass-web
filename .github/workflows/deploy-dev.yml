@@ -39,6 +39,18 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Every browser test there is, for the e2e gate to compare the lanes with.
+      - run: npm run e2e -- --list --reporter=./e2e/results-reporter.ts
+        env:
+          E2E_RESULTS: inventory
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-inventory
+          path: e2e-results/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: arn:aws:iam::973679386229:role/tlpass-dev-web-deploy
@@ -89,10 +101,18 @@ jobs:
 
   # After each deploy, the whole Playwright suite runs against the deployed portal with real
   # Cognito and the dev API, using fresh fake accounts (TPASS-191, TPASS-196, TPASS-216).
-  e2e:
+  # The two lanes hold 5 workers in total, to keep the fake signups and writes under the dev
+  # API throttle (5 requests a second on the sign-up routes, 20 overall).
+  browser:
     needs: deploy
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lane: waits, select: --grep @waits, workers: 3 }
+          - { lane: rest, select: --grep-invert @waits, workers: 2 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -106,7 +126,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --only-shell chromium
 
       # The expiry case backdates a fake sign-up's code on the dev table (TPASS-129 step 3), and
       # the TPASS-182 check reads stored records. The role allows only that on tlpass-dev.
@@ -115,10 +135,43 @@ jobs:
           role-to-assume: arn:aws:iam::973679386229:role/tlpass-dev-web-deploy
           aws-region: ${{ env.AWS_REGION }}
 
-      # One worker keeps the fake signups and writes under the dev API throttle.
-      - run: npm run e2e -- --trace off --workers 1 --reporter=line
+      - run: npm run e2e -- --trace off ${{ matrix.select }} --workers ${{ matrix.workers }} --reporter=list,./e2e/results-reporter.ts
         env:
+          E2E_RESULTS: ${{ matrix.lane }}
           TLPASS_E2E_URL: ${{ needs.deploy.outputs.app-url }}
           # The verify-email tests read codes for .test addresses from the dev test inbox.
           TLPASS_E2E_API: ${{ needs.deploy.outputs.api-url }}
           TLPASS_E2E_TABLE: tlpass-dev
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: e2e-${{ matrix.lane }}
+          path: e2e-results/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Fails when a lane failed or is missing, or a test was skipped or left out.
+  e2e:
+    needs: [deploy, browser]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        run: |
+          echo "deploy: ${{ needs.deploy.result }}, browser: ${{ needs.browser.result }}"
+          test "${{ needs.deploy.result }} ${{ needs.browser.result }}" = "success success"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: always()
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: always()
+        with:
+          pattern: e2e-*
+          path: e2e-results
+          merge-multiple: true
+      - name: Every browser test ran once and passed
+        if: always()
+        run: node e2e/check-results.mjs waits rest
