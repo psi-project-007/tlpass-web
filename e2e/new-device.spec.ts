@@ -7,6 +7,7 @@ import { captureApiSession } from './seed';
 // used at sign-up is the first device and sends nothing; a known browser sends nothing again.
 // Fake data only; runs offline and on dev (TLPASS_E2E_URL).
 
+const offline = !process.env.TLPASS_E2E_URL;
 const SUBJECT = 'New login to your TLPass account';
 const alerts = async (page: Page, email: string) => (await inboxNotices(page, email)).filter((n) => n.startsWith(SUBJECT));
 
@@ -50,6 +51,16 @@ test('a new browser sends one alert with its details and the Sessions link; know
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0',
   });
   if (accounts) await context.addInitScript((v) => localStorage.setItem('tlpass-offline-accounts', v), accounts);
+  // Offline, the new browser's sign-in carries the location headers Cloudflare adds in front
+  // of the API. On dev there is no Cloudflare yet (TPASS-14), so the alert must say Unknown:
+  // that is the fallback, not the location AC2 asks for, which stays open until TPASS-14.
+  if (offline) {
+    await context.route('**/sessions', (route) =>
+      route.request().method() === 'POST'
+        ? route.continue({ headers: { ...route.request().headers(), 'cf-ipcity': 'Cairo', 'cf-ipcountry': 'EG' } })
+        : route.continue(),
+    );
+  }
   const other = await context.newPage();
   await stubBreachCheck(other);
   const otherApi = captureApiSession(other, email);
@@ -61,7 +72,7 @@ test('a new browser sends one alert with its details and the Sessions link; know
   const [alert] = await alerts(page, email);
   expect(alert).toContain('Device: Windows');
   expect(alert).toContain('Browser: Firefox');
-  expect(alert).toMatch(/Location \(approximate\): \S/);
+  expect(alert).toContain(`Location (approximate): ${offline ? 'Cairo, EG' : 'Unknown'}\n`);
   expect(alert).toMatch(/Time: \d{1,2} [A-Z][a-z]+ \d{4}, \d{2}:\d{2} UTC/);
   expect(alert).not.toContain('v1.');
 
